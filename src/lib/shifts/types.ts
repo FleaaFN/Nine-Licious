@@ -8,6 +8,7 @@ export type ShiftWithCashier = Shift & {
     id: string;
     full_name: string;
     username: string;
+    role?: string;
   };
   opened_by_admin?: {
     id: string;

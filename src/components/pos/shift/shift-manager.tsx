@@ -144,7 +144,10 @@ export function CashierShiftManager({
   const [isPending, startTransition] = useTransition();
 
   const activeShift = summary?.shift ?? null;
-  const lockedByOtherCashier = !activeShift && isShiftLockedByOtherCashier(globalShiftStatus);
+  const lockedByOtherCashier =
+    currentCashier.role === "kasir" &&
+    !activeShift &&
+    isShiftLockedByOtherCashier(globalShiftStatus);
   const onDutyCashierLabel = formatOnDutyCashierLabel(
     globalShiftStatus?.cashierName,
     globalShiftStatus?.cashierUsername,

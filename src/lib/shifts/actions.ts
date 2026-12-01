@@ -24,8 +24,8 @@ type RawGlobalShiftRow = {
   cashier_id: string;
   opened_at: string;
   cashier?:
-    | { full_name?: string | null; username?: string | null }
-    | Array<{ full_name?: string | null; username?: string | null }>
+    | { full_name?: string | null; username?: string | null; role?: string | null }
+    | Array<{ full_name?: string | null; username?: string | null; role?: string | null }>
     | null;
 };
 
@@ -41,11 +41,12 @@ type RpcGlobalShiftStatus = {
 
 function extractJoinedCashier(
   relation: RawGlobalShiftRow["cashier"],
-): { full_name: string | null; username: string | null } {
+): { full_name: string | null; username: string | null; role: string | null } {
   const row = Array.isArray(relation) ? relation[0] : relation;
   return {
     full_name: row?.full_name?.trim() || null,
     username: row?.username?.trim() || null,
+    role: row?.role?.trim() || null,
   };
 }
 
@@ -88,38 +89,41 @@ async function readGlobalActiveShiftStatus(
     isOwnedByCurrentUser: false,
   };
 
-  // 1. Gunakan adminClient jika tersedia agar status non-finansial dapat dibaca
-  //    lintas kasir tanpa melonggarkan RLS finansial pada tabel shifts.
+  // 1. Gunakan adminClient agar status non-finansial dapat dibaca lintas kasir,
+  //    dan filter ketat hanya shift milik akun ber-role 'kasir' (shift admin dikecualikan).
   const adminClient = createSupabaseAdminClient();
   if (adminClient) {
     const { data, error } = await adminClient
       .from("shifts")
       .select(
-        "id, cashier_id, opened_at, cashier:profiles!shifts_cashier_id_fkey(full_name, username)",
+        "id, cashier_id, opened_at, cashier:profiles!shifts_cashier_id_fkey(full_name, username, role)",
       )
       .eq("status", "open")
       .order("opened_at", { ascending: true })
-      .limit(1);
+      .limit(50);
 
     if (!error && Array.isArray(data)) {
-      if (data.length > 0) {
-        const row = data[0] as unknown as RawGlobalShiftRow;
-        const joined = extractJoinedCashier(row.cashier);
+      const rows = data as unknown as RawGlobalShiftRow[];
+      const activeKasirShift = rows.find(
+        (row) => extractJoinedCashier(row.cashier).role === "kasir",
+      );
+      if (activeKasirShift) {
+        const joined = extractJoinedCashier(activeKasirShift.cashier);
         return {
           hasActiveShift: true,
-          shiftId: row.id,
-          cashierId: row.cashier_id,
+          shiftId: activeKasirShift.id,
+          cashierId: activeKasirShift.cashier_id,
           cashierName: joined.full_name,
           cashierUsername: joined.username,
-          openedAt: row.opened_at,
-          isOwnedByCurrentUser: row.cashier_id === currentUserId,
+          openedAt: activeKasirShift.opened_at,
+          isOwnedByCurrentUser: activeKasirShift.cashier_id === currentUserId,
         };
       }
       return emptyStatus;
     }
   }
 
-  // 2. Coba RPC SECURITY DEFINER non-finansial (jika migrasi sudah terpasang)
+  // 2. Fallback RPC SECURITY DEFINER non-finansial (sudah memfilter p.role = 'kasir')
   const { data: rpcData, error: rpcError } = await supabase.rpc(
     "get_active_global_shift_status",
   );
@@ -139,28 +143,33 @@ async function readGlobalActiveShiftStatus(
     return emptyStatus;
   }
 
-  // 3. Fallback session client (minimal mendeteksi shift milik sendiri / admin)
+  // 3. Fallback session client (tetap hanya menghitung pemilik ber-role 'kasir')
   const { data: fallbackRows } = await supabase
     .from("shifts")
     .select(
-      "id, cashier_id, opened_at, cashier:profiles!shifts_cashier_id_fkey(full_name, username)",
+      "id, cashier_id, opened_at, cashier:profiles!shifts_cashier_id_fkey(full_name, username, role)",
     )
     .eq("status", "open")
     .order("opened_at", { ascending: true })
-    .limit(1);
+    .limit(50);
 
   if (Array.isArray(fallbackRows) && fallbackRows.length > 0) {
-    const row = fallbackRows[0] as unknown as RawGlobalShiftRow;
-    const joined = extractJoinedCashier(row.cashier);
-    return {
-      hasActiveShift: true,
-      shiftId: row.id,
-      cashierId: row.cashier_id,
-      cashierName: joined.full_name,
-      cashierUsername: joined.username,
-      openedAt: row.opened_at,
-      isOwnedByCurrentUser: row.cashier_id === currentUserId,
-    };
+    const rows = fallbackRows as unknown as RawGlobalShiftRow[];
+    const activeKasirShift = rows.find(
+      (row) => extractJoinedCashier(row.cashier).role === "kasir",
+    );
+    if (activeKasirShift) {
+      const joined = extractJoinedCashier(activeKasirShift.cashier);
+      return {
+        hasActiveShift: true,
+        shiftId: activeKasirShift.id,
+        cashierId: activeKasirShift.cashier_id,
+        cashierName: joined.full_name,
+        cashierUsername: joined.username,
+        openedAt: activeKasirShift.opened_at,
+        isOwnedByCurrentUser: activeKasirShift.cashier_id === currentUserId,
+      };
+    }
   }
 
   return emptyStatus;
@@ -223,26 +232,40 @@ export async function openShiftAction(
     session.profile.role === "admin" && cashierId ? cashierId : null;
   const effectiveTargetCashierId = targetCashierId || session.profile.id;
 
-  // Guard server-side: pastikan tidak ada shift aktif lain secara global
-  const globalStatus = await readGlobalActiveShiftStatus(
-    supabase,
-    session.profile.id,
-  );
-  if (globalStatus.hasActiveShift) {
-    if (globalStatus.cashierId === effectiveTargetCashierId) {
+  // Tentukan apakah shift target milik akun ber-role 'kasir' (shift admin dikecualikan dari lock global)
+  let targetIsKasir = session.profile.role === "kasir";
+  if (session.profile.role === "admin" && targetCashierId && targetCashierId !== session.profile.id) {
+    const profileLookupClient = createSupabaseAdminClient() ?? supabase;
+    const { data: targetProfile } = await profileLookupClient
+      .from("profiles")
+      .select("role")
+      .eq("id", effectiveTargetCashierId)
+      .maybeSingle<{ role?: string | null }>();
+    targetIsKasir = targetProfile?.role === "kasir";
+  }
+
+  // Guard server-side: hanya shift kasir yang tunduk pada aturan 1 shift aktif global
+  if (targetIsKasir) {
+    const globalStatus = await readGlobalActiveShiftStatus(
+      supabase,
+      session.profile.id,
+    );
+    if (globalStatus.hasActiveShift) {
+      if (globalStatus.cashierId === effectiveTargetCashierId) {
+        return {
+          ok: false,
+          message: `Kasir masih memiliki shift aktif yang belum ditutup (Shift ID: ${globalStatus.shiftId}). Tutup shift terlebih dahulu.`,
+        };
+      }
+      const holderLabel = formatOnDutyCashierLabel(
+        globalStatus.cashierName,
+        globalStatus.cashierUsername,
+      );
       return {
         ok: false,
-        message: `Kasir masih memiliki shift aktif yang belum ditutup (Shift ID: ${globalStatus.shiftId}). Tutup shift terlebih dahulu.`,
+        message: `Tidak dapat membuka shift baru karena saat ini sudah ada shift aktif yang sedang digunakan oleh ${holderLabel}. Tutup shift tersebut terlebih dahulu.`,
       };
     }
-    const holderLabel = formatOnDutyCashierLabel(
-      globalStatus.cashierName,
-      globalStatus.cashierUsername,
-    );
-    return {
-      ok: false,
-      message: `Tidak dapat membuka shift baru karena saat ini sudah ada shift aktif yang sedang digunakan oleh ${holderLabel}. Tutup shift tersebut terlebih dahulu.`,
-    };
   }
 
   const { data: rpcData, error: rpcError } = await supabase.rpc(
@@ -376,7 +399,7 @@ export async function getAllActiveShiftsAction(): Promise<
 
   const { data, error } = await supabase
     .from("shifts")
-    .select("*, cashier:profiles!shifts_cashier_id_fkey(id, full_name, username)")
+    .select("*, cashier:profiles!shifts_cashier_id_fkey(id, full_name, username, role)")
     .eq("status", "open")
     .order("opened_at", { ascending: false });
 

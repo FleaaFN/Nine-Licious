@@ -148,7 +148,12 @@ function makeQuery(tableName, bypassRls = false) {
     if (tableName === "shifts") {
       const prof = db.profiles.find((p) => p.id === row.cashier_id);
       copy.cashier = prof
-        ? { id: prof.id, full_name: prof.full_name, username: prof.username }
+        ? {
+            id: prof.id,
+            full_name: prof.full_name,
+            username: prof.username,
+            role: prof.role,
+          }
         : null;
     }
     if (tableName === "orders") {
@@ -309,7 +314,11 @@ async function rpcHandler(fnName, args = {}) {
     if (!["admin", "kasir"].includes(actor.role)) {
       return { data: null, error: { message: "Hanya admin dan kasir yang dapat memeriksa status shift aktif." } };
     }
-    const openShift = db.shifts.find((s) => s.status === "open");
+    const openShift = db.shifts.find((s) => {
+      if (s.status !== "open") return false;
+      const prof = db.profiles.find((p) => p.id === s.cashier_id);
+      return prof?.role === "kasir";
+    });
     if (!openShift) {
       return {
         data: {
@@ -348,27 +357,48 @@ async function rpcHandler(fnName, args = {}) {
       if (targetCashierId !== actor.id && actor.role !== "admin") {
         return { data: null, error: { message: "Kasir hanya dapat membuka shift untuk dirinya sendiri." } };
       }
-      const existingAnyOpen = db.shifts.find((s) => s.status === "open");
-      if (existingAnyOpen) {
-        if (existingAnyOpen.cashier_id === targetCashierId) {
+      const targetProfile = db.profiles.find((p) => p.id === targetCashierId);
+      const targetRole = targetProfile?.role || "kasir";
+
+      if (targetRole === "kasir") {
+        const existingKasirOpen = db.shifts.find((s) => {
+          if (s.status !== "open") return false;
+          const p = db.profiles.find((u) => u.id === s.cashier_id);
+          return p?.role === "kasir";
+        });
+        if (existingKasirOpen) {
+          if (existingKasirOpen.cashier_id === targetCashierId) {
+            return {
+              data: null,
+              error: {
+                message: `Kasir masih memiliki shift aktif yang belum ditutup (Shift ID: ${existingKasirOpen.id}). Tutup shift terlebih dahulu.`,
+              },
+            };
+          }
+          const activeProf = db.profiles.find((p) => p.id === existingKasirOpen.cashier_id);
+          const ownerName = activeProf
+            ? `${activeProf.full_name} (@${activeProf.username})`
+            : "kasir lain";
           return {
             data: null,
             error: {
-              message: `Kasir masih memiliki shift aktif yang belum ditutup (Shift ID: ${existingAnyOpen.id}). Tutup shift terlebih dahulu.`,
+              code: "23505",
+              message: `SHIFT_OCCUPIED_BY_OTHER_CASHIER: Shift kasir aktif sedang digunakan oleh ${ownerName}. Tutup shift tersebut terlebih dahulu.`,
             },
           };
         }
-        const activeProf = db.profiles.find((p) => p.id === existingAnyOpen.cashier_id);
-        const ownerName = activeProf
-          ? `${activeProf.full_name} (@${activeProf.username})`
-          : "kasir lain";
-        return {
-          data: null,
-          error: {
-            code: "23505",
-            message: `SHIFT_OCCUPIED_BY_OTHER_CASHIER: Shift kasir aktif sedang digunakan oleh ${ownerName}. Tutup shift tersebut terlebih dahulu.`,
-          },
-        };
+      } else {
+        const existingSelfOpen = db.shifts.find(
+          (s) => s.cashier_id === targetCashierId && s.status === "open",
+        );
+        if (existingSelfOpen) {
+          return {
+            data: null,
+            error: {
+              message: `Kasir masih memiliki shift aktif yang belum ditutup (Shift ID: ${existingSelfOpen.id}). Tutup shift terlebih dahulu.`,
+            },
+          };
+        }
       }
 
       const shiftId = nextUuid("b");
@@ -380,6 +410,7 @@ async function rpcHandler(fnName, args = {}) {
       const row = {
         id: shiftId,
         cashier_id: targetCashierId,
+        owner_role: targetRole,
         opened_at: new Date().toISOString(),
         closed_at: null,
         opening_cash: args.p_opening_cash,
@@ -597,6 +628,31 @@ const moduleMocks = {
     createSupabaseAdminClient: () =>
       forceNullAdminClient ? null : supabaseAdminMock,
   },
+  "@/lib/supabase/client": {
+    createSupabaseBrowserClient: () => ({
+      channel(name) {
+        const channelObj = {
+          name,
+          subscribe(cb) {
+            if (typeof cb === "function") queueMicrotask(() => cb("SUBSCRIBED"));
+            return channelObj;
+          },
+          async send(msg) {
+            db.audit_logs.push({
+              action: "realtime.broadcast",
+              channel: name,
+              payload: msg,
+            });
+            return "ok";
+          },
+        };
+        return channelObj;
+      },
+      async removeChannel() {
+        return "ok";
+      },
+    }),
+  },
   "@/lib/midtrans/reconcile": {
     reconcileActiveMidtransPayment: async () => ({
       ok: true,
@@ -699,6 +755,8 @@ function loadTsModule(specifier) {
 }
 
 const shiftsActions = loadTsModule("@/lib/shifts/actions");
+const shiftsFormat = loadTsModule("@/lib/shifts/format");
+const shiftsRealtime = loadTsModule("@/lib/shifts/realtime");
 const ordersActions = loadTsModule("@/lib/orders/actions");
 const paymentsActions = loadTsModule("@/lib/payments/actions");
 
@@ -723,13 +781,66 @@ console.log("===================================================================
 console.log(" NINE LICIOUS POS — SINGLE GLOBAL ACTIVE SHIFT REGRESSION & RACE SUITE");
 console.log("===============================================================================\n");
 
-await testCase("1. Kasir 1 buka shift -> Kasir 2 ditolak membuka shift & melihat lock Kasir 1", async () => {
+await testCase("1. Shift Admin aktif TIDAK dianggap global cashier shift: Kasir 1 & Kasir 2 bebas buka shift", async () => {
+  const admin = db.profiles.find((p) => p.id === USER_ADMIN_1);
   const kasir1 = db.profiles.find((p) => p.id === USER_KASIR_1);
   const kasir2 = db.profiles.find((p) => p.id === USER_KASIR_2);
 
+  // Admin membuka shift miliknya sendiri (skenario persis seperti bug: Admin Utama punya shift 'open')
+  const adminOpen = await runAs(admin, () =>
+    shiftsActions.openShiftAction({ openingCash: 500000, notes: "Shift Admin Utama" }),
+  );
+  assert.equal(adminOpen.ok, true, adminOpen.message);
+
+  // Untuk Kasir 1 & Kasir 2, global cashier shift harus FALSE & TIDAK terkunci oleh Admin
+  for (const kasir of [kasir1, kasir2]) {
+    const statusAdminPath = await runAs(kasir, () =>
+      shiftsActions.getGlobalActiveShiftStatusAction(),
+    );
+    assert.equal(statusAdminPath.ok, true);
+    assert.equal(statusAdminPath.data.hasActiveShift, false);
+    assert.equal(shiftsFormat.isShiftLockedByOtherCashier(statusAdminPath.data), false);
+
+    // Uji juga jalur RPC fallback & session fallback (tanpa adminClient)
+    forceNullAdminClient = true;
+    try {
+      const statusRpcPath = await runAs(kasir, () =>
+        shiftsActions.getGlobalActiveShiftStatusAction(),
+      );
+      assert.equal(statusRpcPath.ok, true);
+      assert.equal(statusRpcPath.data.hasActiveShift, false);
+      assert.equal(shiftsFormat.isShiftLockedByOtherCashier(statusRpcPath.data), false);
+    } finally {
+      forceNullAdminClient = false;
+    }
+  }
+
+  // Bahkan saat Admin masih punya shift open, Kasir 1 tetap bisa membuka shift kasir global
+  const k1Open = await runAs(kasir1, () => shiftsActions.openShiftAction({ openingCash: 200000 }));
+  assert.equal(k1Open.ok, true, k1Open.message);
+  assert.equal(db.shifts.filter((s) => s.status === "open").length, 2); // 1 Admin + 1 Kasir 1
+
+  // Setelah Kasir 1 tutup shift, Kasir 2 pun tetap bisa membuka shift meski shift Admin masih open
+  const k1Close = await runAs(kasir1, () =>
+    shiftsActions.closeShiftAction({ shiftId: k1Open.data.id, actualCash: 200000 }),
+  );
+  assert.equal(k1Close.ok, true);
+
+  const k2Open = await runAs(kasir2, () => shiftsActions.openShiftAction({ openingCash: 250000 }));
+  assert.equal(k2Open.ok, true, k2Open.message);
+  assert.equal(db.shifts.find((s) => s.id === adminOpen.data.id).status, "open");
+});
+
+await testCase("2. Kasir 1 buka shift -> Kasir 2 terkunci & melihat lock Kasir 1 (non-finansial)", async () => {
+  const admin = db.profiles.find((p) => p.id === USER_ADMIN_1);
+  const kasir1 = db.profiles.find((p) => p.id === USER_KASIR_1);
+  const kasir2 = db.profiles.find((p) => p.id === USER_KASIR_2);
+
+  // Masukkan shift admin open paling awal (oldest opened_at) untuk membuktikan tidak pernah membayangi shift kasir
+  await runAs(admin, () => shiftsActions.openShiftAction({ openingCash: 300000 }));
+
   const k1Open = await runAs(kasir1, () => shiftsActions.openShiftAction({ openingCash: 250000 }));
   assert.equal(k1Open.ok, true, k1Open.message);
-  assert.equal(db.shifts.filter((s) => s.status === "open").length, 1);
 
   const statusForK1 = await runAs(kasir1, () => shiftsActions.getGlobalActiveShiftStatusAction());
   assert.equal(statusForK1.ok, true);
@@ -742,6 +853,7 @@ await testCase("1. Kasir 1 buka shift -> Kasir 2 ditolak membuka shift & melihat
   assert.equal(statusForK2.data.hasActiveShift, true);
   assert.equal(statusForK2.data.isOwnedByCurrentUser, false);
   assert.equal(statusForK2.data.cashierName, "Kasir Satu");
+  assert.equal(shiftsFormat.isShiftLockedByOtherCashier(statusForK2.data), true);
   // Pastikan status non-finansial tidak membocorkan nominal kas ke kasir lain
   assert.equal("openingCash" in statusForK2.data, false);
   assert.equal("expectedCash" in statusForK2.data, false);
@@ -764,37 +876,98 @@ await testCase("1. Kasir 1 buka shift -> Kasir 2 ditolak membuka shift & melihat
   assert.equal(k2Open.ok, false);
   assert.match(k2Open.message, /Kasir Satu/);
   assert.match(k2Open.message, /sedang digunakan oleh/i);
-  assert.equal(db.shifts.filter((s) => s.status === "open").length, 1);
+  assert.equal(
+    db.shifts.filter(
+      (s) => s.status === "open" && db.profiles.find((p) => p.id === s.cashier_id)?.role === "kasir",
+    ).length,
+    1,
+  );
 });
 
-await testCase("2. Kasir 2 buka shift -> Kasir 1 ditolak membuka shift & melihat lock Kasir 2", async () => {
+await testCase("3. Reopen after close: setelah Kasir 1 tutup shift sah, Kasir 2 bisa membuka shift baru", async () => {
+  const admin = db.profiles.find((p) => p.id === USER_ADMIN_1);
   const kasir1 = db.profiles.find((p) => p.id === USER_KASIR_1);
   const kasir2 = db.profiles.find((p) => p.id === USER_KASIR_2);
 
-  const k2Open = await runAs(kasir2, () => shiftsActions.openShiftAction({ openingCash: 300000 }));
-  assert.equal(k2Open.ok, true, k2Open.message);
+  await runAs(admin, () => shiftsActions.openShiftAction({ openingCash: 100000 }));
+  const open1 = await runAs(kasir1, () => shiftsActions.openShiftAction({ openingCash: 200000 }));
+  assert.equal(open1.ok, true);
 
-  const k1Open = await runAs(kasir1, () => shiftsActions.openShiftAction({ openingCash: 150000 }));
-  assert.equal(k1Open.ok, false);
-  assert.match(k1Open.message, /Kasir Dua/);
-  assert.match(k1Open.message, /sedang digunakan oleh/i);
-  assert.equal(db.shifts.filter((s) => s.status === "open").length, 1);
+  const blocked2 = await runAs(kasir2, () => shiftsActions.openShiftAction({ openingCash: 250000 }));
+  assert.equal(blocked2.ok, false);
 
-  const statusForK1 = await runAs(kasir1, () => shiftsActions.getGlobalActiveShiftStatusAction());
-  assert.equal(statusForK1.ok, true);
-  assert.equal(statusForK1.data.isOwnedByCurrentUser, false);
-  assert.equal(statusForK1.data.cashierName, "Kasir Dua");
+  const close1 = await runAs(kasir1, () =>
+    shiftsActions.closeShiftAction({ shiftId: open1.data.id, actualCash: 200000 }),
+  );
+  assert.equal(close1.ok, true, close1.message);
+  assert.equal(close1.data.status, "closed");
+
+  const statusAfterClose = await runAs(kasir2, () => shiftsActions.getGlobalActiveShiftStatusAction());
+  assert.equal(statusAfterClose.ok, true);
+  assert.equal(statusAfterClose.data.hasActiveShift, false);
+
+  const open2 = await runAs(kasir2, () => shiftsActions.openShiftAction({ openingCash: 250000 }));
+  assert.equal(open2.ok, true, open2.message);
+  assert.equal(open2.data.cashier_id, USER_KASIR_2);
+
+  // Kini giliran Kasir 1 yang terkunci oleh Kasir 2
+  const blocked1 = await runAs(kasir1, () => shiftsActions.openShiftAction({ openingCash: 150000 }));
+  assert.equal(blocked1.ok, false);
+  assert.match(blocked1.message, /Kasir Dua/);
 });
 
-await testCase("3. Cross-cashier enforcement: Kasir 1 ditolak transaksi, pembayaran tunai, mutasi, & tutup shift Kasir 2", async () => {
+await testCase("4. Concurrency race test (Promise.all): 2 kasir membuka shift bersamaan (dengan shift Admin open) -> hanya 1 kasir berhasil", async () => {
+  const admin = db.profiles.find((p) => p.id === USER_ADMIN_1);
   const kasir1 = db.profiles.find((p) => p.id === USER_KASIR_1);
   const kasir2 = db.profiles.find((p) => p.id === USER_KASIR_2);
 
+  await runAs(admin, () => shiftsActions.openShiftAction({ openingCash: 400000 }));
+
+  let arrived = 0;
+  let releaseBarrier;
+  const barrierPromise = new Promise((resolve) => {
+    releaseBarrier = resolve;
+  });
+  raceBarrier = async () => {
+    arrived += 1;
+    if (arrived >= 2) {
+      releaseBarrier();
+      raceBarrier = null;
+    } else {
+      await barrierPromise;
+    }
+  };
+
+  const [res1, res2] = await Promise.all([
+    runAs(kasir1, () => shiftsActions.openShiftAction({ openingCash: 200000 })),
+    runAs(kasir2, () => shiftsActions.openShiftAction({ openingCash: 300000 })),
+  ]);
+
+  const successes = [res1, res2].filter((r) => r.ok);
+  const failures = [res1, res2].filter((r) => !r.ok);
+
+  assert.equal(successes.length, 1, `Harusnya tepat 1 kasir berhasil, dapat: ${JSON.stringify([res1, res2])}`);
+  assert.equal(failures.length, 1, "Harusnya tepat 1 kasir ditolak oleh advisory lock & unique index.");
+  assert.match(failures[0].message, /sedang digunakan oleh/i);
+  assert.equal(
+    db.shifts.filter(
+      (s) => s.status === "open" && db.profiles.find((p) => p.id === s.cashier_id)?.role === "kasir",
+    ).length,
+    1,
+  );
+});
+
+await testCase("5. Cross-cashier isolation: Kasir 1 ditolak memakai shift Kasir 2 maupun shift Admin (order/payment/tutup/mutasi)", async () => {
+  const admin = db.profiles.find((p) => p.id === USER_ADMIN_1);
+  const kasir1 = db.profiles.find((p) => p.id === USER_KASIR_1);
+  const kasir2 = db.profiles.find((p) => p.id === USER_KASIR_2);
+
+  const adminShift = await runAs(admin, () => shiftsActions.openShiftAction({ openingCash: 250000 }));
+  assert.equal(adminShift.ok, true);
   const k2Open = await runAs(kasir2, () => shiftsActions.openShiftAction({ openingCash: 500000 }));
   assert.equal(k2Open.ok, true);
   const k2ShiftId = k2Open.data.id;
 
-  // Buat 1 order sah atas nama Kasir 2
   const validOrder = await runAs(kasir2, () =>
     ordersActions.createPosOrderAction({
       orderType: "takeaway",
@@ -814,14 +987,16 @@ await testCase("3. Cross-cashier enforcement: Kasir 1 ditolak transaksi, pembaya
     assert.equal(createOwn.ok, false);
     assert.equal(createOwn.errorCode, "SHIFT_NOT_OPEN");
 
-    const createSpoof = await ordersActions.createPosOrderAction({
-      orderType: "takeaway",
-      shiftId: k2ShiftId,
-      idempotencyKey: "k1-spoof-0002",
-      items: [{ productId: PRODUCT_1, quantity: 1 }],
-    });
-    assert.equal(createSpoof.ok, false);
-    assert.equal(createSpoof.errorCode, "SHIFT_NOT_OPEN");
+    for (const spoofedId of [k2ShiftId, adminShift.data.id]) {
+      const createSpoof = await ordersActions.createPosOrderAction({
+        orderType: "takeaway",
+        shiftId: spoofedId,
+        idempotencyKey: `k1-spoof-${spoofedId}`,
+        items: [{ productId: PRODUCT_1, quantity: 1 }],
+      });
+      assert.equal(createSpoof.ok, false);
+      assert.equal(createSpoof.errorCode, "SHIFT_NOT_OPEN");
+    }
 
     const appendSpoof = await ordersActions.appendOrderItemsAction({
       orderId,
@@ -861,100 +1036,51 @@ await testCase("3. Cross-cashier enforcement: Kasir 1 ditolak transaksi, pembaya
     assert.equal(summarySpoof.ok, false);
   });
 
-  // Pastikan shift Kasir 2 masih open & saldonya tidak berubah sama sekali
-  assert.equal(db.shifts[0].status, "open");
-  assert.equal(db.shifts[0].expected_cash, 500000);
+  const k2Row = db.shifts.find((s) => s.id === k2ShiftId);
+  assert.equal(k2Row.status, "open");
+  assert.equal(k2Row.expected_cash, 500000);
   assert.equal(db.payments.length, 0);
 });
 
-await testCase("4. Concurrency race test (Promise.all): 2 kasir membuka shift bersamaan -> hanya 1 berhasil", async () => {
-  const kasir1 = db.profiles.find((p) => p.id === USER_KASIR_1);
-  const kasir2 = db.profiles.find((p) => p.id === USER_KASIR_2);
-
-  // Sinkronkan kedua goroutine/promise di precheck agar keduanya masuk RPC open_shift_atomic pada saat bersamaan
-  let arrived = 0;
-  let releaseBarrier;
-  const barrierPromise = new Promise((resolve) => {
-    releaseBarrier = resolve;
-  });
-  raceBarrier = async () => {
-    arrived += 1;
-    if (arrived >= 2) {
-      releaseBarrier();
-      raceBarrier = null;
-    } else {
-      await barrierPromise;
-    }
-  };
-
-  const [res1, res2] = await Promise.all([
-    runAs(kasir1, () => shiftsActions.openShiftAction({ openingCash: 200000 })),
-    runAs(kasir2, () => shiftsActions.openShiftAction({ openingCash: 300000 })),
-  ]);
-
-  const successes = [res1, res2].filter((r) => r.ok);
-  const failures = [res1, res2].filter((r) => !r.ok);
-
-  assert.equal(successes.length, 1, `Harusnya tepat 1 berhasil, dapat: ${JSON.stringify([res1, res2])}`);
-  assert.equal(failures.length, 1, "Harusnya tepat 1 ditolak oleh advisory lock & unique index.");
-  assert.match(failures[0].message, /sedang digunakan oleh/i);
-  assert.equal(db.shifts.filter((s) => s.status === "open").length, 1);
-});
-
-await testCase("5. Reopen after close: setelah Kasir 1 tutup shift sah, Kasir 2 bisa membuka shift baru", async () => {
-  const kasir1 = db.profiles.find((p) => p.id === USER_KASIR_1);
-  const kasir2 = db.profiles.find((p) => p.id === USER_KASIR_2);
-
-  const open1 = await runAs(kasir1, () => shiftsActions.openShiftAction({ openingCash: 200000 }));
-  assert.equal(open1.ok, true);
-
-  const blocked2 = await runAs(kasir2, () => shiftsActions.openShiftAction({ openingCash: 250000 }));
-  assert.equal(blocked2.ok, false);
-
-  const close1 = await runAs(kasir1, () =>
-    shiftsActions.closeShiftAction({ shiftId: open1.data.id, actualCash: 200000 }),
-  );
-  assert.equal(close1.ok, true, close1.message);
-  assert.equal(close1.data.status, "closed");
-
-  const statusAfterClose = await runAs(kasir2, () => shiftsActions.getGlobalActiveShiftStatusAction());
-  assert.equal(statusAfterClose.ok, true);
-  assert.equal(statusAfterClose.data.hasActiveShift, false);
-
-  const open2 = await runAs(kasir2, () => shiftsActions.openShiftAction({ openingCash: 250000 }));
-  assert.equal(open2.ok, true, open2.message);
-  assert.equal(open2.data.cashier_id, USER_KASIR_2);
-  assert.equal(db.shifts.filter((s) => s.status === "open").length, 1);
-  assert.equal(db.shifts.length, 2);
-});
-
-await testCase("6. Admin Shift Management: monitoring, guard 1 shift global, close & reopen untuk kasir lain", async () => {
+await testCase("6. Admin Shift Management: kelola semua shift, buka admin shift tidak kunci kasir, & guard 1 shift kasir global", async () => {
   const admin = db.profiles.find((p) => p.id === USER_ADMIN_1);
   const kasir1 = db.profiles.find((p) => p.id === USER_KASIR_1);
 
-  await runAs(kasir1, async () => {
-    const res = await shiftsActions.openShiftAction({ openingCash: 350000 });
-    assert.equal(res.ok, true);
-  });
-
+  // Admin membuka shift miliknya sendiri terlebih dahulu
   await runAs(admin, async () => {
+    const adminOwn = await shiftsActions.openShiftAction({ openingCash: 100000 });
+    assert.equal(adminOwn.ok, true);
+
+    // Admin tetap bisa membuka shift untuk Kasir 1 meskipun shift Admin sedang aktif
+    const openForK1 = await shiftsActions.openShiftAction({
+      cashierId: USER_KASIR_1,
+      openingCash: 350000,
+    });
+    assert.equal(openForK1.ok, true, openForK1.message);
+
+    // Admin melihat daftar semua shift aktif beserta role pemiliknya
     const activeAll = await shiftsActions.getAllActiveShiftsAction();
     assert.equal(activeAll.ok, true);
-    assert.equal(activeAll.data.length, 1);
+    assert.equal(activeAll.data.length, 2);
+    assert.ok(activeAll.data.some((s) => s.cashier?.role === "admin"));
+    assert.ok(activeAll.data.some((s) => s.cashier?.role === "kasir"));
 
-    const openSecond = await shiftsActions.openShiftAction({
+    // Namun Admin dilarang membuka shift Kasir 2 saat Kasir 1 masih open
+    const openSecondKasir = await shiftsActions.openShiftAction({
       cashierId: USER_KASIR_2,
       openingCash: 100000,
     });
-    assert.equal(openSecond.ok, false);
-    assert.match(openSecond.message, /Kasir Satu/);
+    assert.equal(openSecondKasir.ok, false);
+    assert.match(openSecondKasir.message, /Kasir Satu/);
 
-    const detail = await shiftsActions.getShiftSummaryAction(activeAll.data[0].id);
+    // Admin menutup & merekonsiliasi shift Kasir 1, lalu bisa membuka untuk Kasir 2
+    const k1Shift = activeAll.data.find((s) => s.cashier_id === USER_KASIR_1);
+    const detail = await shiftsActions.getShiftSummaryAction(k1Shift.id);
     assert.equal(detail.ok, true);
     assert.equal(detail.data.openingCash, 350000);
 
     const closeRes = await shiftsActions.closeShiftAction({
-      shiftId: activeAll.data[0].id,
+      shiftId: k1Shift.id,
       actualCash: 350000,
       notes: "Audit penutupan shift oleh Admin",
     });
@@ -967,35 +1093,54 @@ await testCase("6. Admin Shift Management: monitoring, guard 1 shift global, clo
     assert.equal(openK2After.ok, true, openK2After.message);
     assert.equal(openK2After.data.cashier_id, USER_KASIR_2);
   });
+
+  // Pastikan juga Kasir 1 tidak terblokir jika Admin punya shift tapi Kasir 1 sudah punya shift? (K2 saat ini aktif)
+  const k1BlockedByK2 = await runAs(kasir1, () =>
+    shiftsActions.openShiftAction({ openingCash: 100000 }),
+  );
+  assert.equal(k1BlockedByK2.ok, false);
+  assert.match(k1BlockedByK2.message, /Kasir Dua/);
 });
 
-await testCase("7. Audit Kontrak SQL Migration (20261127000100), Server Actions, UI POS/Orders/Shift/Admin & Realtime", async () => {
-  const sql = fs.readFileSync(
-    path.join(ROOT, "supabase/migrations/20261127000100_enforce_single_global_active_shift.sql"),
+await testCase("7. Audit Kontrak SQL Migration (20261201000100 + 20261127000100), Server Actions, Admin & POS UI", async () => {
+  const newSql = fs.readFileSync(
+    path.join(ROOT, "supabase/migrations/20261201000100_scope_global_active_shift_to_cashier.sql"),
     "utf8",
   );
-  assert.match(sql, /PREFLIGHT_MULTIPLE_OPEN_SHIFTS/);
-  assert.match(sql, /drop index if exists public\.idx_shifts_single_active_cashier/i);
+  assert.match(newSql, /PREFLIGHT_MULTIPLE_OPEN_CASHIER_SHIFTS/);
+  assert.match(newSql, /p\.role = 'kasir'/);
+  assert.match(newSql, /drop index if exists public\.idx_shifts_single_global_active/i);
   assert.match(
-    sql,
-    /create unique index if not exists idx_shifts_single_global_active\s+on public\.shifts \(\(1\)\)\s+where \(status = 'open'\)/i,
+    newSql,
+    /create unique index idx_shifts_single_global_active_kasir\s+on public\.shifts \(\(1\)\)\s+where \(status = 'open' and owner_role = 'kasir'\)/i,
   );
-  assert.match(sql, /pg_catalog\.pg_advisory_xact_lock\(91500501\)/);
-  assert.match(sql, /SHIFT_OCCUPIED_BY_OTHER_CASHIER/);
-  assert.match(sql, /when unique_violation then/i);
-  assert.match(sql, /create or replace function public\.get_active_global_shift_status\(\)/i);
-  assert.match(sql, /security definer\s+set search_path = ''/i);
-  assert.match(sql, /alter publication supabase_realtime add table public\.shifts/i);
+  assert.match(
+    newSql,
+    /create unique index idx_shifts_single_active_non_kasir_per_user\s+on public\.shifts \(cashier_id\)\s+where \(status = 'open' and owner_role <> 'kasir'\)/i,
+  );
+  assert.match(newSql, /pg_catalog\.pg_advisory_xact_lock\(91500501\)/);
+  assert.match(newSql, /if v_target_profile\.role = 'kasir' then/i);
+  assert.match(newSql, /SHIFT_OCCUPIED_BY_OTHER_CASHIER/);
+  const uniqueViolationSection = newSql.slice(
+    newSql.indexOf("when unique_violation then"),
+    newSql.indexOf("-- 6. Catat cash_movement"),
+  );
+  const ifFoundMatches = uniqueViolationSection.match(/\bif found then\b/gi) || [];
+  assert.equal(ifFoundMatches.length, 2, "Kedua cabang v_concurrent_shift wajib dijaga dengan IF FOUND");
+  assert.match(newSql, /create or replace function public\.get_active_global_shift_status\(\)/i);
+  assert.match(newSql, /security definer\s+set search_path = ''/i);
+  assert.match(newSql, /alter publication supabase_realtime add table public\.shifts/i);
 
   // Pastikan RPC non-finansial tidak me-return kolom saldo kas
-  const rpcSection = sql.slice(
-    sql.indexOf("create or replace function public.get_active_global_shift_status"),
-    sql.indexOf("create or replace function public.open_shift_atomic"),
+  const rpcSection = newSql.slice(
+    newSql.indexOf("create or replace function public.get_active_global_shift_status"),
+    newSql.indexOf("create or replace function public.open_shift_atomic"),
   );
   assert.doesNotMatch(rpcSection, /opening_cash|expected_cash|actual_cash|cash_difference/i);
 
   const actionsSrc = fs.readFileSync(path.join(ROOT, "src/lib/shifts/actions.ts"), "utf8");
   assert.match(actionsSrc, /export async function getGlobalActiveShiftStatusAction/);
+  assert.match(actionsSrc, /role === "kasir"/);
   assert.match(actionsSrc, /revalidatePath\("\/pos\/floor"\)/);
 
   const posPage = fs.readFileSync(path.join(ROOT, "src/app/(app)/pos/page.tsx"), "utf8");
@@ -1020,11 +1165,13 @@ await testCase("7. Audit Kontrak SQL Migration (20261127000100), Server Actions,
   const shiftManager = fs.readFileSync(path.join(ROOT, "src/components/pos/shift/shift-manager.tsx"), "utf8");
   assert.match(shiftManager, /GlobalShiftSyncListener/);
   assert.match(shiftManager, /broadcastGlobalShiftChanged/);
+  assert.match(shiftManager, /currentCashier\.role === "kasir"/);
   assert.match(shiftManager, /Shift Kasir Sedang Digunakan/);
 
   const adminShiftManager = fs.readFileSync(path.join(ROOT, "src/components/admin/shifts/admin-shift-manager.tsx"), "utf8");
   assert.match(adminShiftManager, /GlobalShiftSyncListener/);
   assert.match(adminShiftManager, /broadcastGlobalShiftChanged/);
+  assert.match(adminShiftManager, /activeCashierShifts/);
   assert.match(adminShiftManager, /Terkunci: 1 Shift Aktif Global/);
 
   const cartPanel = fs.readFileSync(path.join(ROOT, "src/components/pos/cart-panel.tsx"), "utf8");
@@ -1032,6 +1179,62 @@ await testCase("7. Audit Kontrak SQL Migration (20261127000100), Server Actions,
 
   const paymentModal = fs.readFileSync(path.join(ROOT, "src/components/pos/payment-modal.tsx"), "utf8");
   assert.match(paymentModal, /Shift Dipakai Kasir Lain/);
+});
+
+await testCase("8. Realtime Synchronization: broadcast & status refresh akurat di antara Kasir 1, Kasir 2, dan Admin", async () => {
+  const admin = db.profiles.find((p) => p.id === USER_ADMIN_1);
+  const kasir1 = db.profiles.find((p) => p.id === USER_KASIR_1);
+  const kasir2 = db.profiles.find((p) => p.id === USER_KASIR_2);
+
+  // 1) Admin membuka shift -> broadcast dikirim, tetapi status kedua kasir tetap TIDAK terkunci
+  const adminOpen = await runAs(admin, () => shiftsActions.openShiftAction({ openingCash: 300000 }));
+  assert.equal(adminOpen.ok, true);
+  await shiftsRealtime.broadcastGlobalShiftChanged();
+
+  const k1AfterAdmin = await runAs(kasir1, () => shiftsActions.getGlobalActiveShiftStatusAction());
+  const k2AfterAdmin = await runAs(kasir2, () => shiftsActions.getGlobalActiveShiftStatusAction());
+  assert.equal(k1AfterAdmin.data.hasActiveShift, false);
+  assert.equal(k2AfterAdmin.data.hasActiveShift, false);
+
+  // 2) Kasir 1 membuka shift -> broadcast event dikirim -> Kasir 1 aktif, Kasir 2 terkunci oleh Kasir 1
+  const k1Open = await runAs(kasir1, () => shiftsActions.openShiftAction({ openingCash: 250000 }));
+  assert.equal(k1Open.ok, true);
+  await shiftsRealtime.broadcastGlobalShiftChanged();
+
+  const k1AfterK1 = await runAs(kasir1, () => shiftsActions.getGlobalActiveShiftStatusAction());
+  const k2AfterK1 = await runAs(kasir2, () => shiftsActions.getGlobalActiveShiftStatusAction());
+  assert.equal(k1AfterK1.data.hasActiveShift, true);
+  assert.equal(k1AfterK1.data.isOwnedByCurrentUser, true);
+  assert.equal(k2AfterK1.data.hasActiveShift, true);
+  assert.equal(k2AfterK1.data.isOwnedByCurrentUser, false);
+  assert.equal(k2AfterK1.data.cashierName, "Kasir Satu");
+
+  // 3) Kasir 1 menutup shift -> broadcast event dikirim -> Kasir 1 & Kasir 2 kembali bebas
+  const k1Close = await runAs(kasir1, () =>
+    shiftsActions.closeShiftAction({ shiftId: k1Open.data.id, actualCash: 250000 }),
+  );
+  assert.equal(k1Close.ok, true);
+  await shiftsRealtime.broadcastGlobalShiftChanged();
+
+  const k2AfterClose = await runAs(kasir2, () => shiftsActions.getGlobalActiveShiftStatusAction());
+  assert.equal(k2AfterClose.data.hasActiveShift, false);
+
+  const broadcasts = db.audit_logs.filter((l) => l.action === "realtime.broadcast");
+  assert.equal(broadcasts.length, 3);
+  for (const b of broadcasts) {
+    assert.equal(b.channel, shiftsRealtime.GLOBAL_SHIFT_SYNC_CHANNEL);
+    assert.equal(b.payload.event, shiftsRealtime.GLOBAL_SHIFT_SYNC_EVENT);
+  }
+
+  // Pastikan GlobalShiftSyncListener memantau broadcast + postgres_changes(shifts) + focus + visibility + polling
+  const listenerSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/pos/shift/global-shift-sync-listener.tsx"),
+    "utf8",
+  );
+  assert.match(listenerSrc, /GLOBAL_SHIFT_SYNC_CHANNEL/);
+  assert.match(listenerSrc, /table:\s*"shifts"/);
+  assert.match(listenerSrc, /router\.refresh\(\)/);
+  assert.match(listenerSrc, /visibilitychange/);
 });
 
 console.log(`\n${passed}/${total} SINGLE GLOBAL ACTIVE SHIFT TESTS PASSED.`);

@@ -171,7 +171,12 @@ function makeQuery(tableName, bypassRls = false) {
     if (tableName === "shifts") {
       const prof = db.profiles.find((p) => p.id === row.cashier_id);
       copy.cashier = prof
-        ? { id: prof.id, full_name: prof.full_name, username: prof.username }
+        ? {
+            id: prof.id,
+            full_name: prof.full_name,
+            username: prof.username,
+            role: prof.role,
+          }
         : null;
     }
     if (tableName === "orders") {
@@ -345,7 +350,11 @@ const supabaseMock = {
       if (!["admin", "kasir"].includes(currentActor.role)) {
         return { data: null, error: { message: "Hanya admin dan kasir yang dapat memeriksa status shift aktif." } };
       }
-      const openShift = db.shifts.find((s) => s.status === "open");
+      const openShift = db.shifts.find((s) => {
+        if (s.status !== "open") return false;
+        const prof = db.profiles.find((p) => p.id === s.cashier_id);
+        return prof?.role === "kasir";
+      });
       if (!openShift) {
         return {
           data: {
@@ -383,24 +392,45 @@ const supabaseMock = {
       if (targetCashierId !== currentActor.id && currentActor.role !== "admin") {
         return { data: null, error: { message: "Kasir hanya dapat membuka shift untuk dirinya sendiri." } };
       }
-      const existingAnyOpen = db.shifts.find((s) => s.status === "open");
-      if (existingAnyOpen) {
-        if (existingAnyOpen.cashier_id === targetCashierId) {
+      const targetProfile = db.profiles.find((p) => p.id === targetCashierId);
+      const targetRole = targetProfile?.role || "kasir";
+
+      if (targetRole === "kasir") {
+        const existingKasirOpen = db.shifts.find((s) => {
+          if (s.status !== "open") return false;
+          const p = db.profiles.find((u) => u.id === s.cashier_id);
+          return p?.role === "kasir";
+        });
+        if (existingKasirOpen) {
+          if (existingKasirOpen.cashier_id === targetCashierId) {
+            return {
+              data: null,
+              error: {
+                message: `Kasir masih memiliki shift aktif yang belum ditutup (Shift ID: ${existingKasirOpen.id}). Tutup shift terlebih dahulu.`,
+              },
+            };
+          }
+          const activeProf = db.profiles.find((p) => p.id === existingKasirOpen.cashier_id);
           return {
             data: null,
             error: {
-              message: `Kasir masih memiliki shift aktif yang belum ditutup (Shift ID: ${existingAnyOpen.id}). Tutup shift terlebih dahulu.`,
+              code: "23505",
+              message: `SHIFT_OCCUPIED_BY_OTHER_CASHIER: Shift kasir aktif sedang digunakan oleh ${activeProf?.full_name || "kasir lain"}. Tutup shift tersebut terlebih dahulu.`,
             },
           };
         }
-        const activeProf = db.profiles.find((p) => p.id === existingAnyOpen.cashier_id);
-        return {
-          data: null,
-          error: {
-            code: "23505",
-            message: `SHIFT_OCCUPIED_BY_OTHER_CASHIER: Shift kasir aktif sedang digunakan oleh ${activeProf?.full_name || "kasir lain"}. Tutup shift tersebut terlebih dahulu.`,
-          },
-        };
+      } else {
+        const existingSelfOpen = db.shifts.find(
+          (s) => s.cashier_id === targetCashierId && s.status === "open",
+        );
+        if (existingSelfOpen) {
+          return {
+            data: null,
+            error: {
+              message: `Kasir masih memiliki shift aktif yang belum ditutup (Shift ID: ${existingSelfOpen.id}). Tutup shift terlebih dahulu.`,
+            },
+          };
+        }
       }
       const shiftId = nextUuid("b");
       let shiftNotes = args.p_notes || null;
@@ -411,6 +441,7 @@ const supabaseMock = {
       const shiftRow = {
         id: shiftId,
         cashier_id: targetCashierId,
+        owner_role: targetRole,
         opened_at: new Date().toISOString(),
         closed_at: null,
         opening_cash: args.p_opening_cash,
@@ -1203,13 +1234,23 @@ await testCase("9 & 10. Admin tetap bisa membuka dan menutup shift (milik sendir
   assert.equal(openKasirShift.data.cashier_id, USER_KASIR_1);
   assert.match(openKasirShift.data.notes, /\[Dibuka oleh Admin: admin1\]/);
 
-  // Aturan Single Global Active Shift: Admin tidak boleh membuka shift kedua saat shift Kasir 1 masih open
-  const blockedSecondShift = await shiftsActions.openShiftAction({
+  // Aturan Single Global Active Cashier Shift: Admin tidak boleh membuka shift Kasir 2 saat shift Kasir 1 masih open
+  const blockedSecondKasirShift = await shiftsActions.openShiftAction({
+    cashierId: USER_KASIR_2,
     openingCash: 150000,
-    notes: "Shift Admin ganda",
+    notes: "Shift Kasir 2 ganda",
   });
-  assert.equal(blockedSecondShift.ok, false);
-  assert.match(blockedSecondShift.message, /sedang digunakan oleh/i);
+  assert.equal(blockedSecondKasirShift.ok, false);
+  assert.match(blockedSecondKasirShift.message, /sedang digunakan oleh/i);
+
+  // Shift milik akun Admin dikecualikan dari global cashier shift:
+  // Admin tetap bisa membuka shift pribadinya sendiri tanpa diblokir shift Kasir 1
+  const openAdminOwnShift = await shiftsActions.openShiftAction({
+    openingCash: 150000,
+    notes: "Shift Admin",
+  });
+  assert.equal(openAdminOwnShift.ok, true, openAdminOwnShift.message);
+  assert.equal(openAdminOwnShift.data.cashier_id, USER_ADMIN_1);
 
   // Admin menutup shift Kasir 1 terlebih dahulu
   const closeKasirShift = await shiftsActions.closeShiftAction({
@@ -1220,13 +1261,10 @@ await testCase("9 & 10. Admin tetap bisa membuka dan menutup shift (milik sendir
   assert.equal(closeKasirShift.ok, true, closeKasirShift.message);
   assert.equal(closeKasirShift.data.status, "closed");
 
-  // Setelah shift sebelumnya ditutup, Admin bisa membuka shift baru (milik Admin)
-  const openAdminOwnShift = await shiftsActions.openShiftAction({
-    openingCash: 150000,
-    notes: "Shift Admin",
-  });
-  assert.equal(openAdminOwnShift.ok, true, openAdminOwnShift.message);
-  assert.equal(openAdminOwnShift.data.cashier_id, USER_ADMIN_1);
+  // Saat hanya shift Admin yang masih open, status global cashier shift adalah false
+  const globalAfterKasirClose = await shiftsActions.getGlobalActiveShiftStatusAction();
+  assert.equal(globalAfterKasirClose.ok, true);
+  assert.equal(globalAfterKasirClose.data.hasActiveShift, false);
 
   // Admin menutup shift miliknya sendiri
   const closeAdminOwnShift = await shiftsActions.closeShiftAction({

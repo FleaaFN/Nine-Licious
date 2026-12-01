@@ -163,11 +163,23 @@ export function AdminShiftManager({
     return activeShifts.reduce((sum, s) => sum + (s.expected_cash || 0), 0);
   }, [activeShifts]);
 
+  // Hitung daftar user ID kasir & shift aktif khusus milik role 'kasir' (shift admin tidak mengunci kasir global)
+  const kasirUserIdSet = useMemo(
+    () => new Set(cashiers.map((c) => c.id)),
+    [cashiers],
+  );
+
+  const activeCashierShifts = useMemo(() => {
+    return activeShifts.filter((s) =>
+      s.cashier?.role ? s.cashier.role === "kasir" : kasirUserIdSet.has(s.cashier_id),
+    );
+  }, [activeShifts, kasirUserIdSet]);
+
   // Daftar kasir yang belum memiliki shift aktif
   const inactiveCashiers = useMemo(() => {
-    const activeCashierIds = new Set(activeShifts.map((s) => s.cashier_id));
+    const activeCashierIds = new Set(activeCashierShifts.map((s) => s.cashier_id));
     return cashiers.filter((c) => !activeCashierIds.has(c.id));
-  }, [cashiers, activeShifts]);
+  }, [cashiers, activeCashierShifts]);
 
   // Filter daftar riwayat shift
   const filteredShifts = useMemo(() => {
@@ -244,9 +256,9 @@ export function AdminShiftManager({
       return;
     }
 
-    if (activeShifts.length > 0) {
+    if (activeCashierShifts.length > 0) {
       toast.error(
-        `Sudah ada shift kasir aktif atas nama ${activeShifts[0]?.cashier?.full_name || "kasir lain"}. Tutup shift tersebut terlebih dahulu.`,
+        `Sudah ada shift kasir aktif atas nama ${activeCashierShifts[0]?.cashier?.full_name || "kasir lain"}. Tutup shift tersebut terlebih dahulu.`,
       );
       return;
     }
@@ -400,7 +412,7 @@ export function AdminShiftManager({
               <ShieldCheck className="size-4 text-primary" />
             </CardDescription>
             <CardTitle className="text-2xl font-bold font-mono text-primary">
-              {activeShifts.length} <span className="text-xs font-normal text-muted-foreground">Kasir</span>
+              {activeCashierShifts.length} <span className="text-xs font-normal text-muted-foreground">Kasir</span>
             </CardTitle>
           </CardHeader>
         </Card>
@@ -457,7 +469,7 @@ export function AdminShiftManager({
             </div>
 
             {inactiveCashiers.length > 0 &&
-              (activeShifts.length === 0 ? (
+              (activeCashierShifts.length === 0 ? (
                 <Button
                   size="sm"
                   onClick={() => {
@@ -483,7 +495,7 @@ export function AdminShiftManager({
                   <Button
                     size="sm"
                     disabled
-                    title="Tutup shift aktif saat ini sebelum membuka shift untuk kasir lain."
+                    title="Tutup shift kasir aktif saat ini sebelum membuka shift untuk kasir lain."
                     className="text-xs font-semibold rounded-xl gap-1.5"
                   >
                     <PlusCircle className="size-3.5" />
