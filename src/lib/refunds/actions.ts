@@ -1,13 +1,18 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import { logAudit } from "@/lib/auth/audit";
 import { getAdminActor, getCashierActor } from "@/lib/auth/session";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type {
+  NotificationType,
   Order,
   OrderReplacement,
   OrderType,
   Payment,
+  PaymentStatus,
   Refund,
   RefundCorrection,
   RefundEvidence,
@@ -22,11 +27,21 @@ import {
   type CanonicalOrderItemInput,
   type HistoricalRefundClaimRow,
 } from "./calculations";
+import {
+  appendMidtransConfirmationNoteToMetadata,
+  buildRefundStatusHistory,
+  computeRefundQueueSummary,
+  extractApprovalNotesFromMetadata,
+  extractMidtransConfirmationNotesFromMetadata,
+  matchesRefundSearch,
+  matchesRefundStatusFilter,
+} from "./history";
 import type {
   OpenShiftOption,
   OrderRefundContextData,
   RefundActionResult,
   RefundDetailData,
+  RefundHistoryStatusFilter,
   RefundListItem,
   RefundQueueSummary,
 } from "./types";
@@ -37,6 +52,7 @@ import {
   completeRefundManualFallbackSchema,
   fieldErrorsFrom,
   firstZodError,
+  recordMidtransRefundConfirmationNoteSchema,
   recordRefundCorrectionSchema,
   rejectOrderRefundSchema,
   requestOrderRefundSchema,
@@ -396,6 +412,7 @@ export async function getOrderRefundContextAction(
  * Mengambil daftar pengajuan refund/replacement untuk manajemen Kasir & Admin.
  */
 export async function getRefundManagementListAction(filter?: {
+  statusFilter?: RefundHistoryStatusFilter | string;
   approvalStatus?: string;
   resolutionType?: string;
   search?: string;
@@ -412,22 +429,14 @@ export async function getRefundManagementListAction(filter?: {
     return { ok: false, message: "Koneksi database tidak tersedia." };
   }
 
-  let query = supabase
+  const { data: rawRows, error } = await supabase
     .from("refunds")
     .select(
-      "*, orders!inner(order_number, order_type, dining_tables(name)), requester:profiles!refunds_requested_by_fkey(full_name, username), reviewer:profiles!refunds_reviewed_by_fkey(full_name, username)",
+      "*, orders!inner(order_number, queue_number, order_type, payment_status, dining_tables(name)), requester:profiles!refunds_requested_by_fkey(full_name, username), reviewer:profiles!refunds_reviewed_by_fkey(full_name, username)",
     )
     .order("created_at", { ascending: false })
-    .limit(100);
+    .limit(200);
 
-  if (filter?.approvalStatus && filter.approvalStatus !== "all") {
-    query = query.eq("approval_status", filter.approvalStatus);
-  }
-  if (filter?.resolutionType && filter.resolutionType !== "all") {
-    query = query.eq("resolution_type", filter.resolutionType);
-  }
-
-  const { data: rawRows, error } = await query;
   if (error) {
     return {
       ok: false,
@@ -439,12 +448,16 @@ export async function getRefundManagementListAction(filter?: {
     orders?:
       | {
           order_number: string;
+          queue_number?: string | null;
           order_type: OrderType;
+          payment_status?: PaymentStatus;
           dining_tables?: { name: string } | Array<{ name: string }> | null;
         }
       | Array<{
           order_number: string;
+          queue_number?: string | null;
           order_type: OrderType;
+          payment_status?: PaymentStatus;
           dining_tables?: { name: string } | Array<{ name: string }> | null;
         }>
       | null;
@@ -461,19 +474,56 @@ export async function getRefundManagementListAction(filter?: {
   const rows = (rawRows ?? []) as RawJoinedRefund[];
   const refundIds = rows.map((r) => r.id);
 
-  const [evidenceRes, replacementsRes] =
+  const profileNameMap = new Map<string, string>();
+  for (const r of rows) {
+    const reqObj = Array.isArray(r.requester) ? r.requester[0] : r.requester;
+    const revObj = Array.isArray(r.reviewer) ? r.reviewer[0] : r.reviewer;
+    if (reqObj?.full_name) profileNameMap.set(r.requested_by, reqObj.full_name);
+    if (r.reviewed_by && revObj?.full_name) {
+      profileNameMap.set(r.reviewed_by, revObj.full_name);
+    }
+  }
+  const missingCancellerIds = Array.from(
+    new Set(
+      rows
+        .map((r) => r.cancelled_by ?? null)
+        .filter((id): id is string => Boolean(id) && !profileNameMap.has(id!)),
+    ),
+  );
+
+  const [evidenceRes, replacementsRes, cancellersRes] = await Promise.all([
     refundIds.length > 0
-      ? await Promise.all([
-          supabase
-            .from("refund_evidence")
-            .select("refund_id")
-            .in("refund_id", refundIds),
-          supabase
-            .from("order_replacements")
-            .select("refund_id, status, replacement_order_id")
-            .in("refund_id", refundIds),
-        ])
-      : [{ data: [] as Array<{ refund_id: string }> }, { data: [] }];
+      ? supabase
+          .from("refund_evidence")
+          .select("refund_id")
+          .in("refund_id", refundIds)
+      : Promise.resolve({ data: [] as Array<{ refund_id: string }> }),
+    refundIds.length > 0
+      ? supabase
+          .from("order_replacements")
+          .select("refund_id, status, replacement_order_id")
+          .in("refund_id", refundIds)
+      : Promise.resolve({
+          data: [] as Array<{
+            refund_id: string;
+            status: OrderReplacement["status"];
+            replacement_order_id: string | null;
+          }>,
+        }),
+    missingCancellerIds.length > 0
+      ? supabase
+          .from("profiles")
+          .select("id, full_name")
+          .in("id", missingCancellerIds)
+      : Promise.resolve({ data: [] as Array<{ id: string; full_name: string }> }),
+  ]);
+
+  for (const prof of (cancellersRes.data ?? []) as Array<{
+    id: string;
+    full_name: string;
+  }>) {
+    profileNameMap.set(prof.id, prof.full_name);
+  }
 
   const evidenceCounts = new Map<string, number>();
   for (const ev of (evidenceRes.data ?? []) as Array<{ refund_id: string }>) {
@@ -523,9 +573,7 @@ export async function getRefundManagementListAction(filter?: {
     }
   }
 
-  const searchLower = (filter?.search ?? "").trim().toLowerCase();
-
-  let items: RefundListItem[] = rows.map((r) => {
+  const allItems: RefundListItem[] = rows.map((r) => {
     const ordObj = Array.isArray(r.orders) ? r.orders[0] : r.orders;
     const reqObj = Array.isArray(r.requester) ? r.requester[0] : r.requester;
     const revObj = Array.isArray(r.reviewer) ? r.reviewer[0] : r.reviewer;
@@ -539,6 +587,8 @@ export async function getRefundManagementListAction(filter?: {
       refundNumber: r.refund_number,
       orderId: r.order_id,
       orderNumber: ordObj?.order_number ?? "-",
+      queueNumber: ordObj?.queue_number ?? null,
+      orderPaymentStatus: ordObj?.payment_status ?? "paid",
       tableName: extractTableName(ordObj?.dining_tables),
       orderType: ordObj?.order_type ?? "takeaway",
       resolutionType: r.resolution_type ?? "partial_refund",
@@ -552,12 +602,21 @@ export async function getRefundManagementListAction(filter?: {
       chronology: r.chronology ?? null,
       rejectionReason: r.rejection_reason ?? null,
       cancellationReason: r.cancellation_reason ?? null,
+      approvalNotes: extractApprovalNotesFromMetadata(r.metadata),
+      midtransConfirmationNotes: extractMidtransConfirmationNotesFromMetadata(
+        r.metadata,
+      ),
       requestedBy: r.requested_by,
       requesterName: reqObj?.full_name ?? "Staf",
       requesterUsername: reqObj?.username ?? "-",
       reviewedBy: r.reviewed_by ?? null,
       reviewerName: revObj?.full_name ?? null,
       reviewedAt: r.reviewed_at ?? null,
+      cancelledBy: r.cancelled_by ?? null,
+      cancellerName: r.cancelled_by
+        ? (profileNameMap.get(r.cancelled_by) ?? null)
+        : null,
+      cancelledAt: r.cancelled_at ?? null,
       payoutCompletedAt: r.payout_completed_at ?? null,
       gatewayRefundId: r.gateway_refund_id ?? null,
       payoutReference: r.payout_reference ?? null,
@@ -572,43 +631,16 @@ export async function getRefundManagementListAction(filter?: {
     };
   });
 
-  if (searchLower) {
-    items = items.filter(
-      (item) =>
-        item.refundNumber.toLowerCase().includes(searchLower) ||
-        item.orderNumber.toLowerCase().includes(searchLower) ||
-        item.requesterName.toLowerCase().includes(searchLower) ||
-        item.reason.toLowerCase().includes(searchLower),
-    );
-  }
-
-  const summary: RefundQueueSummary = {
-    totalCount: items.length,
-    pendingApprovalCount: items.filter(
-      (i) => i.approvalStatus === "pending_approval",
-    ).length,
-    midtransPendingCount: items.filter(
-      (i) =>
-        i.approvalStatus === "approved" &&
-        ["pending", "processing", "reconciliation_required"].includes(
-          i.payoutStatus,
-        ),
-    ).length,
-    replacementActiveCount: items.filter(
-      (i) =>
-        i.resolutionType === "replacement" &&
-        i.replacementStatus !== null &&
-        ["pending_approval", "in_kitchen", "ready"].includes(
-          i.replacementStatus,
-        ),
-    ).length,
-    completedFinancialTotal: items
-      .filter(
-        (i) =>
-          i.resolutionType !== "replacement" && i.payoutStatus === "completed",
-      )
-      .reduce((sum, i) => sum + i.amount, 0),
-  };
+  const summary = computeRefundQueueSummary(allItems);
+  const effectiveStatusFilter = filter?.statusFilter ?? filter?.approvalStatus;
+  const items = allItems.filter(
+    (item) =>
+      matchesRefundStatusFilter(item, effectiveStatusFilter) &&
+      (!filter?.resolutionType ||
+        filter.resolutionType === "all" ||
+        item.resolutionType === filter.resolutionType) &&
+      matchesRefundSearch(item, filter?.search),
+  );
 
   return {
     ok: true,
@@ -641,7 +673,7 @@ export async function getRefundDetailAction(
   const { data: refundRow, error: rErr } = await supabase
     .from("refunds")
     .select(
-      "*, orders!inner(order_number, order_type, status, paid_total, refunded_total, dining_tables(name)), requester:profiles!refunds_requested_by_fkey(full_name, username), reviewer:profiles!refunds_reviewed_by_fkey(full_name, username)",
+      "*, orders!inner(order_number, queue_number, order_type, status, payment_status, paid_total, refunded_total, dining_tables(name)), requester:profiles!refunds_requested_by_fkey(full_name, username), reviewer:profiles!refunds_reviewed_by_fkey(full_name, username)",
     )
     .eq("id", refundId)
     .maybeSingle();
@@ -653,8 +685,10 @@ export async function getRefundDetailAction(
   type RawDetailRefund = Refund & {
     orders: {
       order_number: string;
+      queue_number?: string | null;
       order_type: OrderType;
       status: Order["status"];
+      payment_status?: PaymentStatus;
       paid_total: number;
       refunded_total?: number;
       dining_tables?: { name: string } | Array<{ name: string }> | null;
@@ -665,6 +699,11 @@ export async function getRefundDetailAction(
 
   const r = refundRow as RawDetailRefund;
 
+  const needsCancellerLookup =
+    Boolean(r.cancelled_by) &&
+    r.cancelled_by !== r.requested_by &&
+    r.cancelled_by !== r.reviewed_by;
+
   const [
     itemsRes,
     allocsRes,
@@ -672,6 +711,8 @@ export async function getRefundDetailAction(
     evRes,
     repRes,
     orderContextRes,
+    notifsRes,
+    cancellerRes,
   ] = await Promise.all([
     supabase
       .from("refund_items")
@@ -699,6 +740,20 @@ export async function getRefundDetailAction(
       .eq("refund_id", r.id)
       .maybeSingle<OrderReplacement>(),
     getOrderRefundContextAction(r.order_id),
+    supabase
+      .from("notifications")
+      .select("id, type, title, message, created_at")
+      .eq("recipient_id", actor.session.user.id)
+      .eq("reference_type", "refund")
+      .eq("reference_id", r.id)
+      .order("created_at", { ascending: true }),
+    needsCancellerLookup && r.cancelled_by
+      ? supabase
+          .from("profiles")
+          .select("full_name")
+          .eq("id", r.cancelled_by)
+          .maybeSingle<{ full_name: string }>()
+      : Promise.resolve({ data: null }),
   ]);
 
   let repOrderNumber: string | null = null;
@@ -747,47 +802,126 @@ export async function getRefundDetailAction(
       | null;
   };
 
+  const mappedAllocations = ((allocsRes.data ?? []) as RawAllocJoin[]).map((al) => {
+    const payObj = Array.isArray(al.payments)
+      ? al.payments[0]
+      : al.payments;
+    return {
+      id: al.id,
+      paymentId: al.payment_id,
+      paymentMethod: payObj?.payment_method ?? null,
+      paymentSource: payObj?.payment_source ?? null,
+      payoutMethod: al.payout_method,
+      amount: al.amount,
+      payoutStatus: al.payout_status,
+      gatewayRefundId: al.gateway_refund_id ?? null,
+      payoutReference: al.payout_reference ?? null,
+      payoutCompletedAt: al.payout_completed_at ?? null,
+    };
+  });
+
+  const mappedCorrections = ((corrRes.data ?? []) as RefundCorrection[]).map((c) => ({
+    id: c.id,
+    correctionType: c.correction_type,
+    expectedAmount: c.expected_amount,
+    actualAmount: c.actual_amount,
+    differenceAmount: c.difference_amount,
+    supplementalRefundId: c.supplemental_refund_id ?? null,
+    followUpStatus: c.follow_up_status,
+    followUpNotes: c.follow_up_notes ?? null,
+    reason: c.reason,
+    createdAt: c.created_at,
+  }));
+
+  const effectiveReplacementStatus = repRes.data
+    ? resolveEffectiveReplacementStatus(repRes.data.status, repOrderProgress)
+    : null;
+  const requesterName = r.requester?.full_name ?? "Staf";
+  const reviewerName = r.reviewer?.full_name ?? null;
+  const cancellerName = r.cancelled_by
+    ? r.cancelled_by === r.requested_by
+      ? requesterName
+      : r.cancelled_by === r.reviewed_by
+        ? reviewerName
+        : (cancellerRes.data?.full_name ?? null)
+    : null;
+  const approvalNotes = extractApprovalNotesFromMetadata(r.metadata);
+  const midtransConfirmationNotes =
+    extractMidtransConfirmationNotesFromMetadata(r.metadata);
+
+  const detailBase = {
+    id: r.id,
+    refundNumber: r.refund_number,
+    orderId: r.order_id,
+    orderNumber: r.orders.order_number,
+    queueNumber: r.orders.queue_number ?? null,
+    orderPaymentStatus: r.orders.payment_status ?? "paid",
+    tableName: extractTableName(r.orders.dining_tables),
+    orderType: r.orders.order_type,
+    resolutionType: r.resolution_type ?? "partial_refund",
+    reasonCategory: r.reason_category ?? "other",
+    approvalStatus: r.approval_status ?? "pending_approval",
+    payoutStatus: r.payout_status ?? "not_required",
+    payoutMethod: r.payout_method ?? null,
+    refundMethod: r.refund_method,
+    amount: Number(r.amount) || 0,
+    reason: r.reason,
+    chronology: r.chronology ?? null,
+    rejectionReason: r.rejection_reason ?? null,
+    cancellationReason: r.cancellation_reason ?? null,
+    approvalNotes,
+    midtransConfirmationNotes,
+    requestedBy: r.requested_by,
+    requesterName,
+    requesterUsername: r.requester?.username ?? "-",
+    reviewedBy: r.reviewed_by ?? null,
+    reviewerName,
+    reviewedAt: r.reviewed_at ?? null,
+    cancelledBy: r.cancelled_by ?? null,
+    cancellerName,
+    cancelledAt: r.cancelled_at ?? null,
+    payoutCompletedAt: r.payout_completed_at ?? null,
+    gatewayRefundId: r.gateway_refund_id ?? null,
+    payoutReference: r.payout_reference ?? null,
+    shiftId: r.shift_id ?? null,
+    parentRefundId: r.parent_refund_id ?? null,
+    evidenceCount: signedEvidence.length,
+    replacementStatus: effectiveReplacementStatus,
+    replacementOrderNumber: repOrderNumber,
+    createdAt: r.created_at,
+  };
+
+  const ownNotifications = (
+    (notifsRes.data ?? []) as Array<{
+      id: string;
+      type: NotificationType | string;
+      title: string;
+      message: string;
+      created_at: string;
+    }>
+  ).map((n) => ({
+    id: n.id,
+    type: n.type,
+    title: n.title,
+    message: n.message,
+    createdAt: n.created_at,
+  }));
+
+  const statusHistory = buildRefundStatusHistory({
+    refund: {
+      ...detailBase,
+      allocations: mappedAllocations,
+      corrections: mappedCorrections,
+      evidence: signedEvidence,
+    },
+    notifications: ownNotifications,
+  });
+
   return {
     ok: true,
     message: "Detail pengajuan refund berhasil dimuat.",
     data: {
-      id: r.id,
-      refundNumber: r.refund_number,
-      orderId: r.order_id,
-      orderNumber: r.orders.order_number,
-      tableName: extractTableName(r.orders.dining_tables),
-      orderType: r.orders.order_type,
-      resolutionType: r.resolution_type ?? "partial_refund",
-      reasonCategory: r.reason_category ?? "other",
-      approvalStatus: r.approval_status ?? "pending_approval",
-      payoutStatus: r.payout_status ?? "not_required",
-      payoutMethod: r.payout_method ?? null,
-      refundMethod: r.refund_method,
-      amount: Number(r.amount) || 0,
-      reason: r.reason,
-      chronology: r.chronology ?? null,
-      rejectionReason: r.rejection_reason ?? null,
-      cancellationReason: r.cancellation_reason ?? null,
-      requestedBy: r.requested_by,
-      requesterName: r.requester?.full_name ?? "Staf",
-      requesterUsername: r.requester?.username ?? "-",
-      reviewedBy: r.reviewed_by ?? null,
-      reviewerName: r.reviewer?.full_name ?? null,
-      reviewedAt: r.reviewed_at ?? null,
-      payoutCompletedAt: r.payout_completed_at ?? null,
-      gatewayRefundId: r.gateway_refund_id ?? null,
-      payoutReference: r.payout_reference ?? null,
-      shiftId: r.shift_id ?? null,
-      parentRefundId: r.parent_refund_id ?? null,
-      evidenceCount: signedEvidence.length,
-      replacementStatus: repRes.data
-        ? resolveEffectiveReplacementStatus(
-            repRes.data.status,
-            repOrderProgress,
-          )
-        : null,
-      replacementOrderNumber: repOrderNumber,
-      createdAt: r.created_at,
+      ...detailBase,
       subtotalAmount: Number(r.subtotal_amount) || 0,
       discountAmount: Number(r.discount_amount) || 0,
       serviceChargeAmount: Number(r.service_charge_amount) || 0,
@@ -800,6 +934,7 @@ export async function getRefundDetailAction(
       orderPaidTotal: Number(r.orders.paid_total) || 0,
       orderRefundedTotal: Number(r.orders.refunded_total) || 0,
       orderStatus: r.orders.status,
+      statusHistory,
       items: ((itemsRes.data ?? []) as RefundItem[]).map((ri) => ({
         id: ri.id,
         orderItemId: ri.order_item_id,
@@ -822,35 +957,8 @@ export async function getRefundDetailAction(
         inventoryAction: ri.inventory_action,
         reason: ri.reason ?? null,
       })),
-      allocations: ((allocsRes.data ?? []) as RawAllocJoin[]).map((al) => {
-        const payObj = Array.isArray(al.payments)
-          ? al.payments[0]
-          : al.payments;
-        return {
-          id: al.id,
-          paymentId: al.payment_id,
-          paymentMethod: payObj?.payment_method ?? null,
-          paymentSource: payObj?.payment_source ?? null,
-          payoutMethod: al.payout_method,
-          amount: al.amount,
-          payoutStatus: al.payout_status,
-          gatewayRefundId: al.gateway_refund_id ?? null,
-          payoutReference: al.payout_reference ?? null,
-          payoutCompletedAt: al.payout_completed_at ?? null,
-        };
-      }),
-      corrections: ((corrRes.data ?? []) as RefundCorrection[]).map((c) => ({
-        id: c.id,
-        correctionType: c.correction_type,
-        expectedAmount: c.expected_amount,
-        actualAmount: c.actual_amount,
-        differenceAmount: c.difference_amount,
-        supplementalRefundId: c.supplemental_refund_id ?? null,
-        followUpStatus: c.follow_up_status,
-        followUpNotes: c.follow_up_notes ?? null,
-        reason: c.reason,
-        createdAt: c.created_at,
-      })),
+      allocations: mappedAllocations,
+      corrections: mappedCorrections,
       evidence: signedEvidence,
       paymentsOnOrder: orderContextRes.ok ? orderContextRes.data.payments : [],
       openShifts: orderContextRes.ok ? orderContextRes.data.openShifts : [],
@@ -1289,5 +1397,194 @@ export async function recordRefundCorrectionAction(
     ok: true,
     message: "Koreksi pembukuan refund berhasil dicatat secara permanen.",
     data: (data ?? {}) as Record<string, unknown>,
+  };
+}
+
+/**
+ * Menyimpan catatan tindak lanjut Admin terkait proses refund Midtrans (OPSIONAL).
+ *
+ * Penting secara integritas & keamanan:
+ * - Hanya Admin yang dapat menyimpan catatan ini.
+ * - TIDAK mengirim catatan sebagai `gateway_refund_id`, TIDAK membuat ID palsu,
+ *   dan TIDAK mengubah `payout_status` atau `status` menjadi `completed`.
+ * - Jika konfirmasi gateway resmi benar-benar tersedia dengan `gatewayRefundId`,
+ *   jalur backend tetap berada di `confirmMidtransRefundAction` (`confirm_midtrans_refund_atomic`).
+ */
+export async function recordMidtransRefundConfirmationNoteAction(
+  rawInput: unknown,
+): Promise<
+  RefundActionResult<{
+    refundId: string;
+    approvalStatus: string;
+    payoutStatus: string;
+    status: string;
+    savedNote: boolean;
+    recordedAt: string | null;
+    note: string | null;
+  }>
+> {
+  const adminActor = await getAdminActor();
+  if (!adminActor.ok) {
+    return { ok: false, message: adminActor.message };
+  }
+
+  const parsed = recordMidtransRefundConfirmationNoteSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: firstZodError(parsed.error),
+      fieldErrors: fieldErrorsFrom(parsed.error),
+    };
+  }
+
+  const adminClient = createSupabaseAdminClient();
+  if (!adminClient) {
+    return {
+      ok: false,
+      message: "Koneksi database admin (service_role) tidak tersedia.",
+    };
+  }
+
+  const { data: refundRow, error: fetchErr } = await adminClient
+    .from("refunds")
+    .select(
+      "id, refund_number, approval_status, payout_status, status, refund_method, payout_method, metadata",
+    )
+    .eq("id", parsed.data.refundId)
+    .maybeSingle<{
+      id: string;
+      refund_number: string;
+      approval_status: string;
+      payout_status: string;
+      status: string;
+      refund_method: string;
+      payout_method: string | null;
+      metadata: unknown;
+    }>();
+
+  if (fetchErr || !refundRow) {
+    return { ok: false, message: "Data pengajuan refund tidak ditemukan." };
+  }
+
+  if (refundRow.approval_status !== "approved") {
+    return {
+      ok: false,
+      message:
+        "Catatan konfirmasi Midtrans hanya dapat disimpan setelah pengajuan disetujui Admin.",
+    };
+  }
+
+  if (
+    refundRow.payout_status === "completed" ||
+    refundRow.status === "completed"
+  ) {
+    return {
+      ok: false,
+      message: "Pencairan refund ini sudah berstatus selesai.",
+    };
+  }
+
+  const { data: midtransAllocs } = await adminClient
+    .from("refund_payout_allocations")
+    .select("id")
+    .eq("refund_id", refundRow.id)
+    .eq("payout_method", "midtrans")
+    .limit(1);
+
+  const hasMidtransLeg =
+    ["midtrans", "mixed"].includes(refundRow.refund_method) ||
+    ["midtrans", "mixed"].includes(refundRow.payout_method ?? "") ||
+    (midtransAllocs?.length ?? 0) > 0;
+
+  if (!hasMidtransLeg) {
+    return {
+      ok: false,
+      message:
+        "Catatan konfirmasi Midtrans hanya berlaku untuk pengajuan dengan alokasi Midtrans.",
+    };
+  }
+
+  const trimmedNote = (parsed.data.note ?? "").trim();
+  if (!trimmedNote) {
+    return {
+      ok: true,
+      message:
+        "Belum ada catatan baru yang disimpan. Status pencairan Midtrans tetap belum selesai hingga diproses resmi oleh gateway atau diselesaikan lewat Fallback Transfer Manual.",
+      data: {
+        refundId: refundRow.id,
+        approvalStatus: refundRow.approval_status,
+        payoutStatus: refundRow.payout_status,
+        status: refundRow.status,
+        savedNote: false,
+        recordedAt: null,
+        note: null,
+      },
+    };
+  }
+
+  const recordedAt = new Date().toISOString();
+  const actorName =
+    adminActor.session.profile.full_name?.trim() ||
+    adminActor.session.profile.username ||
+    "Admin";
+
+  const nextMetadata = appendMidtransConfirmationNoteToMetadata(
+    refundRow.metadata,
+    {
+      id: randomUUID(),
+      note: trimmedNote,
+      actorId: adminActor.session.user.id,
+      actorName,
+      recordedAt,
+    },
+  );
+
+  // Perbarui hanya kolom metadata; status pencairan, approval_status, dan gateway_refund_id TIDAK diubah.
+  const { error: updateErr } = await adminClient
+    .from("refunds")
+    .update({
+      metadata: nextMetadata,
+    })
+    .eq("id", refundRow.id)
+    .eq("approval_status", "approved")
+    .neq("payout_status", "completed");
+
+  if (updateErr) {
+    return {
+      ok: false,
+      message: `Gagal menyimpan catatan konfirmasi refund: ${updateErr.message}`,
+    };
+  }
+
+  await logAudit({
+    action: "order.refund_midtrans_note",
+    userId: adminActor.session.user.id,
+    username: adminActor.session.profile.username,
+    entity: "refund",
+    entityId: refundRow.id,
+    details: {
+      refund_id: refundRow.id,
+      refund_number: refundRow.refund_number,
+      payout_status: refundRow.payout_status,
+      note: trimmedNote,
+      marks_payout_completed: false,
+      gateway_refund_id_generated: false,
+    },
+  });
+
+  revalidateRefundRelatedPaths();
+  return {
+    ok: true,
+    message:
+      "Catatan konfirmasi refund disimpan. Status pencairan tetap belum selesai hingga dikonfirmasi oleh gateway atau diselesaikan lewat Fallback Transfer Manual.",
+    data: {
+      refundId: refundRow.id,
+      approvalStatus: refundRow.approval_status,
+      payoutStatus: refundRow.payout_status,
+      status: refundRow.status,
+      savedNote: true,
+      recordedAt,
+      note: trimmedNote,
+    },
   };
 }

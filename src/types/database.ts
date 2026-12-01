@@ -497,6 +497,7 @@ export type Refund = {
   payout_method?: string | null;
   payout_reference?: string | null;
   payout_completed_at?: string | null;
+  payout_completed_by?: string | null;
   amount: number;
   subtotal_amount?: number;
   discount_amount?: number;

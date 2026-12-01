@@ -93,11 +93,11 @@ export const APPROVAL_STATUS_LABELS: Record<RefundApprovalStatus, string> = {
 
 export const PAYOUT_STATUS_LABELS: Record<RefundPayoutStatus, string> = {
   not_required: "Belum / Tidak Perlu Pencairan",
-  pending: "Menunggu Pencairan Gateway",
-  processing: "Sedang Diproses Midtrans",
-  completed: "Selesai Dicairkan",
-  failed: "Pencairan Gagal",
-  reconciliation_required: "Perlu Rekonsiliasi Manual",
+  pending: "Menunggu Penyerahan Tunai",
+  processing: "Menunggu Penyerahan Tunai",
+  completed: "Uang Tunai Sudah Diserahkan",
+  failed: "Penyerahan Belum Selesai",
+  reconciliation_required: "Menunggu Penyelesaian Tunai",
 };
 
 export const INVENTORY_ACTION_LABELS: Record<RefundInventoryAction, string> = {
@@ -115,6 +115,53 @@ export const REPLACEMENT_STATUS_LABELS: Record<OrderReplacementStatus, string> =
   in_kitchen: "Diproses Dapur",
   ready: "Siap Disajikan",
   completed: "Selesai Disajikan",
+};
+
+export type RefundHistoryStatusFilter =
+  | "all"
+  | "pending_approval"
+  | "approved"
+  | "rejected"
+  | "partially_refunded"
+  | "refunded"
+  | "cancelled";
+
+export const REFUND_HISTORY_STATUS_FILTER_LABELS: Record<
+  RefundHistoryStatusFilter,
+  string
+> = {
+  all: "Semua",
+  pending_approval: "Menunggu Persetujuan",
+  approved: "Disetujui",
+  rejected: "Ditolak",
+  partially_refunded: "Sebagian Dikembalikan",
+  refunded: "Dikembalikan",
+  cancelled: "Dibatalkan",
+};
+
+export type RefundStatusHistoryTone =
+  | "neutral"
+  | "pending"
+  | "success"
+  | "danger"
+  | "warning"
+  | "info";
+
+export type RefundStatusHistoryEntry = {
+  id: string;
+  occurredAt: string;
+  title: string;
+  description: string;
+  actorName: string | null;
+  tone: RefundStatusHistoryTone;
+};
+
+export type MidtransConfirmationNoteEntry = {
+  id: string;
+  note: string;
+  actorId: string | null;
+  actorName: string | null;
+  recordedAt: string;
 };
 
 export type RefundBaselineItem = {
@@ -237,6 +284,11 @@ export type OrderRefundContextData = {
 export type RefundQueueSummary = {
   totalCount: number;
   pendingApprovalCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  cancelledCount: number;
+  completedCount: number;
+  cashHandoverPendingCount: number;
   midtransPendingCount: number;
   replacementActiveCount: number;
   completedFinancialTotal: number;
@@ -247,6 +299,8 @@ export type RefundListItem = {
   refundNumber: string;
   orderId: string;
   orderNumber: string;
+  queueNumber: string | null;
+  orderPaymentStatus: PaymentStatus;
   tableName: string | null;
   orderType: OrderType;
   resolutionType: RefundResolutionType;
@@ -260,13 +314,21 @@ export type RefundListItem = {
   chronology: string | null;
   rejectionReason: string | null;
   cancellationReason: string | null;
+  approvalNotes: string | null;
+  handoverNotes: string | null;
+  midtransConfirmationNotes: MidtransConfirmationNoteEntry[];
   requestedBy: string;
   requesterName: string;
   requesterUsername: string;
   reviewedBy: string | null;
   reviewerName: string | null;
   reviewedAt: string | null;
+  cancelledBy: string | null;
+  cancellerName: string | null;
+  cancelledAt: string | null;
   payoutCompletedAt: string | null;
+  payoutCompletedBy: string | null;
+  payoutCompletedByName: string | null;
   gatewayRefundId: string | null;
   payoutReference: string | null;
   shiftId: string | null;
@@ -289,6 +351,7 @@ export type RefundDetailData = RefundListItem & {
   orderPaidTotal: number;
   orderRefundedTotal: number;
   orderStatus: OrderStatus;
+  statusHistory: RefundStatusHistoryEntry[];
   items: Array<{
     id: string;
     orderItemId: string;

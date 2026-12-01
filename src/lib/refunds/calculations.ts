@@ -67,15 +67,9 @@ export function getDefaultInventoryAction(params: {
     return "replace";
   }
   if (
-    params.kdsStatus === "queued" &&
-    (params.reasonCategory === "stock_unavailable" ||
-      params.reasonCategory === "long_waiting_time")
-  ) {
-    return "restock";
-  }
-  if (
-    params.reasonCategory === "food_quality" ||
-    params.reasonCategory === "wrong_order"
+    (params.kdsStatus === "preparing" || params.kdsStatus === "ready") &&
+    (params.reasonCategory === "food_quality" ||
+      params.reasonCategory === "wrong_order")
   ) {
     return "waste";
   }

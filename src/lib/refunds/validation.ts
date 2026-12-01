@@ -206,6 +206,27 @@ export const requestRefundEvidenceSchema = z
   })
   .strict();
 
+export const confirmCashRefundHandoverSchema = z
+  .object({
+    refundId: uuidSchema,
+    shiftId: uuidSchema.optional().nullable(),
+    useOutOfShift: z.boolean().optional().default(false),
+    handoverNotes: z
+      .string()
+      .trim()
+      .max(500, "Catatan penyerahan tunai maksimal 500 karakter.")
+      .optional()
+      .nullable(),
+    idempotencyKey: z
+      .string()
+      .trim()
+      .min(8, "Kunci idempotensi penyerahan tunai minimal 8 karakter.")
+      .max(128)
+      .optional()
+      .nullable(),
+  })
+  .strict();
+
 export const completeRefundManualFallbackSchema = z
   .object({
     refundId: uuidSchema,

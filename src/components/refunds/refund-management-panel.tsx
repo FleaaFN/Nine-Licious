@@ -6,10 +6,13 @@ import {
   Ban,
   CheckCircle2,
   ChefHat,
+  Clock3,
   CreditCard,
+  ExternalLink,
   Eye,
   FileImage,
   FileWarning,
+  History,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -22,7 +25,13 @@ import {
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -52,7 +61,6 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { formatRupiah } from "@/lib/menu/format";
-import { confirmMidtransRefundAction } from "@/lib/payments/actions";
 import {
   approveOrderRefundAction,
   attachRefundEvidenceAction,
@@ -60,6 +68,7 @@ import {
   completeRefundManualFallbackAction,
   getRefundDetailAction,
   getRefundManagementListAction,
+  recordMidtransRefundConfirmationNoteAction,
   recordRefundCorrectionAction,
   rejectOrderRefundAction,
   requestRefundEvidenceAction,
@@ -70,14 +79,18 @@ import {
   INVENTORY_ACTION_LABELS,
   MAX_EVIDENCE_FILE_SIZE_BYTES,
   PAYOUT_STATUS_LABELS,
+  REFUND_HISTORY_STATUS_FILTER_LABELS,
   REFUND_REASON_CATEGORY_LABELS,
   REFUND_RESOLUTION_LABELS,
   REPLACEMENT_STATUS_LABELS,
   type RefundDetailData,
+  type RefundHistoryStatusFilter,
   type RefundListItem,
   type RefundQueueSummary,
+  type RefundStatusHistoryTone,
 } from "@/lib/refunds/types";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { cn } from "@/lib/utils";
 import type { RefundPayoutMethod } from "@/types/database";
 
 type RefundManagementPanelProps = {
@@ -97,6 +110,35 @@ const WIB_FORMATTER = new Intl.DateTimeFormat("id-ID", {
   hour12: false,
 });
 
+const STATUS_FILTER_OPTIONS: ReadonlyArray<{
+  value: RefundHistoryStatusFilter;
+  label: string;
+}> = [
+  { value: "all", label: REFUND_HISTORY_STATUS_FILTER_LABELS.all },
+  {
+    value: "pending_approval",
+    label: REFUND_HISTORY_STATUS_FILTER_LABELS.pending_approval,
+  },
+  { value: "approved", label: REFUND_HISTORY_STATUS_FILTER_LABELS.approved },
+  { value: "rejected", label: REFUND_HISTORY_STATUS_FILTER_LABELS.rejected },
+  {
+    value: "partially_refunded",
+    label: REFUND_HISTORY_STATUS_FILTER_LABELS.partially_refunded,
+  },
+  { value: "refunded", label: REFUND_HISTORY_STATUS_FILTER_LABELS.refunded },
+  { value: "cancelled", label: REFUND_HISTORY_STATUS_FILTER_LABELS.cancelled },
+];
+
+const ORDER_PAYMENT_STATUS_LABELS: Record<string, string> = {
+  unpaid: "Belum Dibayar",
+  pending: "Menunggu Pembayaran",
+  paid: "Lunas",
+  failed: "Pembayaran Gagal",
+  expired: "Kedaluwarsa",
+  partially_refunded: "Sebagian Dikembalikan",
+  refunded: "Dikembalikan Penuh",
+};
+
 function formatDateTimeWib(iso: string | null | undefined): string {
   if (!iso) return "-";
   const d = new Date(iso);
@@ -107,12 +149,13 @@ function formatDateTimeWib(iso: string | null | undefined): string {
 function getApprovalBadgeClass(status: string): string {
   switch (status) {
     case "pending_approval":
-      return "bg-amber-50 text-amber-800 border-amber-300";
+      return "bg-amber-50 text-amber-900 border-amber-300";
     case "approved":
-      return "bg-emerald-50 text-emerald-700 border-emerald-300";
+      return "bg-emerald-50 text-emerald-800 border-emerald-300";
     case "rejected":
+      return "bg-rose-50 text-rose-800 border-rose-300";
     case "cancelled":
-      return "bg-rose-50 text-rose-700 border-rose-300";
+      return "bg-slate-100 text-slate-800 border-slate-300";
     default:
       return "bg-muted text-foreground";
   }
@@ -121,20 +164,98 @@ function getApprovalBadgeClass(status: string): string {
 function getPayoutBadgeClass(status: string): string {
   switch (status) {
     case "completed":
-      return "bg-emerald-50 text-emerald-700 border-emerald-300";
+      return "bg-emerald-50 text-emerald-800 border-emerald-300";
     case "pending":
     case "processing":
-      return "bg-blue-50 text-blue-700 border-blue-300";
+      return "bg-blue-50 text-blue-800 border-blue-300";
     case "failed":
     case "reconciliation_required":
-      return "bg-rose-50 text-rose-700 border-rose-300";
+      return "bg-rose-50 text-rose-800 border-rose-300";
     default:
-      return "bg-slate-100 text-slate-700 border-slate-300";
+      return "bg-slate-100 text-slate-800 border-slate-300";
+  }
+}
+
+function getTimelineDotClass(tone: RefundStatusHistoryTone): string {
+  switch (tone) {
+    case "success":
+      return "bg-emerald-700 border-emerald-200";
+    case "danger":
+      return "bg-rose-700 border-rose-200";
+    case "warning":
+      return "bg-amber-700 border-amber-200";
+    case "pending":
+      return "bg-amber-600 border-amber-200";
+    case "info":
+      return "bg-blue-700 border-blue-200";
+    default:
+      return "bg-slate-600 border-slate-200";
   }
 }
 
 function sanitizeFile(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "evidence";
+}
+
+function RefundStatusStack({ item }: { item: RefundListItem }) {
+  const showIncompletePayoutWarning =
+    item.approvalStatus === "approved" &&
+    item.resolutionType !== "replacement" &&
+    item.payoutStatus !== "completed";
+
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center gap-1">
+        <Badge
+          variant="outline"
+          className={`text-[10px] font-semibold ${getApprovalBadgeClass(item.approvalStatus)}`}
+        >
+          {APPROVAL_STATUS_LABELS[item.approvalStatus]}
+        </Badge>
+      </div>
+
+      {item.resolutionType === "replacement" && item.replacementStatus ? (
+        <div>
+          <Badge
+            variant="outline"
+            className="text-[10px] bg-primary/10 text-primary border-primary/30 gap-1"
+          >
+            <ChefHat className="size-2.5" />
+            {REPLACEMENT_STATUS_LABELS[item.replacementStatus]}
+            {item.replacementOrderNumber
+              ? ` · ${item.replacementOrderNumber}`
+              : ""}
+          </Badge>
+        </div>
+      ) : item.approvalStatus === "approved" ? (
+        <div className="space-y-0.5">
+          <Badge
+            variant="outline"
+            className={`text-[10px] ${getPayoutBadgeClass(item.payoutStatus)}`}
+          >
+            {PAYOUT_STATUS_LABELS[item.payoutStatus]}
+          </Badge>
+          {showIncompletePayoutWarning ? (
+            <p className="text-[11px] font-medium text-amber-900">
+              Dana belum selesai dicairkan
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {item.reviewedAt ? (
+        <p className="text-[11px] text-muted-foreground">
+          Keputusan: {formatDateTimeWib(item.reviewedAt)}
+          {item.reviewerName ? ` · ${item.reviewerName}` : ""}
+        </p>
+      ) : item.approvalStatus === "cancelled" && item.cancelledAt ? (
+        <p className="text-[11px] text-muted-foreground">
+          Dibatalkan: {formatDateTimeWib(item.cancelledAt)}
+          {item.cancellerName ? ` · ${item.cancellerName}` : ""}
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 export function RefundManagementPanel({
@@ -149,14 +270,20 @@ export function RefundManagementPanel({
   const [summary, setSummary] = useState<RefundQueueSummary>({
     totalCount: 0,
     pendingApprovalCount: 0,
+    approvedCount: 0,
+    rejectedCount: 0,
+    cancelledCount: 0,
+    completedCount: 0,
     midtransPendingCount: 0,
     replacementActiveCount: 0,
     completedFinancialTotal: 0,
   });
-  const [approvalFilter, setApprovalFilter] = useState("all");
+  const [statusFilter, setStatusFilter] =
+    useState<RefundHistoryStatusFilter>("all");
   const [resolutionFilter, setResolutionFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [listError, setListError] = useState<string | null>(null);
 
   const [detailData, setDetailData] = useState<RefundDetailData | null>(null);
   const [detailRevision, setDetailRevision] = useState(0);
@@ -165,9 +292,10 @@ export function RefundManagementPanel({
 
   const loadList = useCallback(async () => {
     setIsLoading(true);
+    setListError(null);
     try {
       const res = await getRefundManagementListAction({
-        approvalStatus: approvalFilter,
+        statusFilter,
         resolutionType: resolutionFilter,
         search,
       });
@@ -175,12 +303,17 @@ export function RefundManagementPanel({
         setItems(res.data.items);
         setSummary(res.data.summary);
       } else {
+        setListError(res.message);
         toast.error(res.message);
       }
+    } catch {
+      const msg = "Gagal memuat riwayat pengajuan refund.";
+      setListError(msg);
+      toast.error(msg);
     } finally {
       setIsLoading(false);
     }
-  }, [approvalFilter, resolutionFilter, search]);
+  }, [statusFilter, resolutionFilter, search]);
 
   const openDetail = useCallback(async (refundId: string) => {
     setIsDetailOpen(true);
@@ -194,6 +327,9 @@ export function RefundManagementPanel({
         toast.error(res.message);
         setIsDetailOpen(false);
       }
+    } catch {
+      toast.error("Gagal mengambil detail pengajuan refund.");
+      setIsDetailOpen(false);
     } finally {
       setIsDetailLoading(false);
     }
@@ -202,21 +338,30 @@ export function RefundManagementPanel({
   useEffect(() => {
     let active = true;
     getRefundManagementListAction({
-      approvalStatus: approvalFilter,
+      statusFilter,
       resolutionType: resolutionFilter,
       search,
-    }).then((res) => {
-      if (!active) return;
-      setIsLoading(false);
-      if (res.ok) {
-        setItems(res.data.items);
-        setSummary(res.data.summary);
-      }
-    });
+    })
+      .then((res) => {
+        if (!active) return;
+        setIsLoading(false);
+        if (res.ok) {
+          setListError(null);
+          setItems(res.data.items);
+          setSummary(res.data.summary);
+        } else {
+          setListError(res.message);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setIsLoading(false);
+        setListError("Gagal memuat daftar pengajuan refund.");
+      });
     return () => {
       active = false;
     };
-  }, [approvalFilter, resolutionFilter, search]);
+  }, [statusFilter, resolutionFilter, search]);
 
   useEffect(() => {
     if (!initialFocusRefundId) return;
@@ -239,84 +384,165 @@ export function RefundManagementPanel({
     onMutated?.();
   };
 
+  const getFilterCount = (value: RefundHistoryStatusFilter): number | null => {
+    switch (value) {
+      case "all":
+        return summary.totalCount;
+      case "pending_approval":
+        return summary.pendingApprovalCount;
+      case "approved":
+        return summary.approvedCount;
+      case "rejected":
+        return summary.rejectedCount;
+      case "cancelled":
+        return summary.cancelledCount;
+      default:
+        return null;
+    }
+  };
+
+  const hasActiveFilter =
+    statusFilter !== "all" ||
+    resolutionFilter !== "all" ||
+    search.trim().length > 0;
+
   return (
     <div className="space-y-4">
-      {/* KPI Ringkas Antrean Refund */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Card className="rounded-2xl border-amber-200 bg-amber-50/40">
-          <CardHeader className="p-3.5 pb-1.5">
-            <CardDescription className="text-xs font-semibold text-amber-900">
-              Menunggu Persetujuan
-            </CardDescription>
-            <CardTitle className="text-xl font-bold font-mono text-amber-800">
-              {summary.pendingApprovalCount}
-            </CardTitle>
-          </CardHeader>
-        </Card>
-        <Card className="rounded-2xl border-blue-200 bg-blue-50/40">
-          <CardHeader className="p-3.5 pb-1.5">
-            <CardDescription className="text-xs font-semibold text-blue-900">
-              Pending Gateway Midtrans
-            </CardDescription>
-            <CardTitle className="text-xl font-bold font-mono text-blue-800">
-              {summary.midtransPendingCount}
-            </CardTitle>
-          </CardHeader>
-        </Card>
-        <Card className="rounded-2xl border-primary/20 bg-primary/5">
-          <CardHeader className="p-3.5 pb-1.5">
-            <CardDescription className="text-xs font-semibold text-primary">
-              Replacement Aktif
-            </CardDescription>
-            <CardTitle className="text-xl font-bold font-mono text-primary">
-              {summary.replacementActiveCount}
-            </CardTitle>
-          </CardHeader>
-        </Card>
-        <Card className="rounded-2xl">
-          <CardHeader className="p-3.5 pb-1.5">
-            <CardDescription className="text-xs font-medium">
-              Refund Finansial Selesai
-            </CardDescription>
-            <CardTitle className="text-xl font-bold font-mono text-rose-600">
-              {formatRupiah(summary.completedFinancialTotal)}
-            </CardTitle>
-          </CardHeader>
-        </Card>
-      </div>
+      {/* KPI Ringkas */}
+      {isAdmin ? (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <Card className="rounded-2xl border-amber-200 bg-amber-50/40">
+            <CardHeader className="p-3.5 pb-1.5">
+              <CardDescription className="text-xs font-semibold text-amber-900">
+                Menunggu Persetujuan
+              </CardDescription>
+              <CardTitle className="text-xl font-bold font-mono text-amber-800">
+                {summary.pendingApprovalCount}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+          <Card className="rounded-2xl border-blue-200 bg-blue-50/40">
+            <CardHeader className="p-3.5 pb-1.5">
+              <CardDescription className="text-xs font-semibold text-blue-900">
+                Pending Gateway Midtrans
+              </CardDescription>
+              <CardTitle className="text-xl font-bold font-mono text-blue-800">
+                {summary.midtransPendingCount}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+          <Card className="rounded-2xl border-primary/20 bg-primary/5">
+            <CardHeader className="p-3.5 pb-1.5">
+              <CardDescription className="text-xs font-semibold text-primary">
+                Replacement Aktif
+              </CardDescription>
+              <CardTitle className="text-xl font-bold font-mono text-primary">
+                {summary.replacementActiveCount}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+          <Card className="rounded-2xl">
+            <CardHeader className="p-3.5 pb-1.5">
+              <CardDescription className="text-xs font-medium">
+                Refund Finansial Selesai
+              </CardDescription>
+              <CardTitle className="text-xl font-bold font-mono text-rose-700">
+                {formatRupiah(summary.completedFinancialTotal)}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          <Card className="rounded-2xl">
+            <CardHeader className="p-3.5 pb-2">
+              <CardDescription className="text-xs font-semibold text-foreground/80">
+                Total Pengajuan
+              </CardDescription>
+              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-foreground">
+                {summary.totalCount}
+              </CardTitle>
+              <p className="text-[11px] text-muted-foreground">
+                Semua pengajuan refund
+              </p>
+            </CardHeader>
+          </Card>
+          <Card className="rounded-2xl border-amber-300 bg-amber-50/60">
+            <CardHeader className="p-3.5 pb-2">
+              <CardDescription className="text-xs font-semibold text-amber-900">
+                Menunggu Persetujuan
+              </CardDescription>
+              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-amber-900">
+                {summary.pendingApprovalCount}
+              </CardTitle>
+              <p className="text-[11px] text-amber-900/80">
+                Menunggu tinjauan Admin
+              </p>
+            </CardHeader>
+          </Card>
+          <Card className="rounded-2xl border-emerald-300 bg-emerald-50/60">
+            <CardHeader className="p-3.5 pb-2">
+              <CardDescription className="text-xs font-semibold text-emerald-900">
+                Disetujui
+              </CardDescription>
+              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-emerald-900">
+                {summary.approvedCount}
+              </CardTitle>
+              <p className="text-[11px] text-emerald-900/85">
+                {summary.midtransPendingCount > 0
+                  ? `${summary.midtransPendingCount} masih proses pencairan`
+                  : "Keputusan disetujui Admin"}
+              </p>
+            </CardHeader>
+          </Card>
+          <Card className="rounded-2xl border-rose-300 bg-rose-50/60">
+            <CardHeader className="p-3.5 pb-2">
+              <CardDescription className="text-xs font-semibold text-rose-900">
+                Ditolak
+              </CardDescription>
+              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-rose-900">
+                {summary.rejectedCount}
+              </CardTitle>
+              <p className="text-[11px] text-rose-900/85">
+                Buka detail untuk alasan
+              </p>
+            </CardHeader>
+          </Card>
+          <Card className="rounded-2xl border-primary/30 bg-primary/5 col-span-2 sm:col-span-1">
+            <CardHeader className="p-3.5 pb-2">
+              <CardDescription className="text-xs font-semibold text-primary">
+                Refund Selesai
+              </CardDescription>
+              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-primary">
+                {summary.completedCount}
+              </CardTitle>
+              <p className="text-[11px] font-mono text-primary/90">
+                {formatRupiah(summary.completedFinancialTotal)}
+              </p>
+            </CardHeader>
+          </Card>
+        </div>
+      )}
 
       {/* Filter Bar */}
       <Card className="rounded-2xl">
         <CardHeader className="p-4 pb-3 border-b space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="relative flex-1 max-w-sm">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+            <div className="relative flex-1 max-w-md">
+              <label htmlFor="refund-history-search" className="sr-only">
+                Cari nomor refund, order, nomor antrean, pengaju, atau alasan
+              </label>
               <Search className="size-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <Input
+                id="refund-history-search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari nomor refund, order, atau pengaju..."
+                placeholder="Cari no. refund, order, antrean, kasir, atau alasan..."
                 className="pl-9 h-9 text-xs rounded-xl"
               />
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Select
-                value={approvalFilter}
-                onValueChange={setApprovalFilter}
-              >
-                <SelectTrigger className="h-9 w-48 text-xs rounded-xl">
-                  <SelectValue placeholder="Status Approval" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Semua Status Approval</SelectItem>
-                  <SelectItem value="pending_approval">
-                    Menunggu Persetujuan
-                  </SelectItem>
-                  <SelectItem value="approved">Disetujui</SelectItem>
-                  <SelectItem value="rejected">Ditolak</SelectItem>
-                  <SelectItem value="cancelled">Dibatalkan</SelectItem>
-                </SelectContent>
-              </Select>
 
+            <div className="flex flex-wrap items-center gap-2">
               <Select
                 value={resolutionFilter}
                 onValueChange={setResolutionFilter}
@@ -331,6 +557,22 @@ export function RefundManagementPanel({
                   <SelectItem value="replacement">Replacement</SelectItem>
                 </SelectContent>
               </Select>
+
+              {hasActiveFilter ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setStatusFilter("all");
+                    setResolutionFilter("all");
+                    setSearch("");
+                  }}
+                  className="h-9 rounded-xl text-xs"
+                >
+                  Reset Filter
+                </Button>
+              ) : null}
 
               <Button
                 type="button"
@@ -347,137 +589,291 @@ export function RefundManagementPanel({
               </Button>
             </div>
           </div>
+
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            role="group"
+            aria-label="Filter status pengajuan refund"
+          >
+            {STATUS_FILTER_OPTIONS.map((opt) => {
+              const count = getFilterCount(opt.value);
+              const isSelected = statusFilter === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => setStatusFilter(opt.value)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer min-h-[36px]",
+                    isSelected
+                      ? "border-primary bg-primary text-primary-foreground shadow-2xs"
+                      : "border-border bg-background text-foreground hover:bg-muted",
+                  )}
+                >
+                  <span>{opt.label}</span>
+                  {count !== null ? (
+                    <span
+                      className={cn(
+                        "rounded-full px-1.5 py-0.5 font-mono text-[10px] tabular-nums",
+                        isSelected
+                          ? "bg-primary-foreground/20 text-primary-foreground"
+                          : "bg-muted text-muted-foreground",
+                      )}
+                    >
+                      {count}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
         </CardHeader>
 
         <CardContent className="p-0">
+          {listError ? (
+            <div className="m-4 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium">
+                <AlertTriangle className="size-4 shrink-0 text-rose-700" />
+                <span>{listError}</span>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void loadList()}
+                className="h-8 rounded-lg text-xs border-rose-300 bg-white text-rose-900 hover:bg-rose-100"
+              >
+                Coba Lagi
+              </Button>
+            </div>
+          ) : null}
+
           {isLoading ? (
             <div className="py-12 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
               <Loader2 className="size-4 animate-spin text-primary" />
-              Memuat antrean pengajuan refund...
+              Memuat daftar pengajuan &amp; riwayat refund...
             </div>
           ) : items.length === 0 ? (
-            <div className="py-12 text-center text-xs text-muted-foreground">
-              Belum ada pengajuan refund atau replacement yang cocok dengan filter.
+            <div className="py-12 px-4 text-center space-y-2">
+              <p className="text-xs font-medium text-muted-foreground">
+                {hasActiveFilter
+                  ? "Tidak ada pengajuan refund yang cocok dengan filter atau pencarian saat ini."
+                  : "Belum ada pengajuan refund atau replacement yang tercatat."}
+              </p>
+              {hasActiveFilter ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setStatusFilter("all");
+                    setResolutionFilter("all");
+                    setSearch("");
+                  }}
+                  className="h-8 rounded-xl text-xs"
+                >
+                  Tampilkan Semua Pengajuan
+                </Button>
+              ) : null}
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow className="text-xs bg-muted/30">
-                    <TableHead>Nomor &amp; Waktu</TableHead>
-                    <TableHead>Transaksi</TableHead>
-                    <TableHead>Penyelesaian &amp; Alasan</TableHead>
-                    <TableHead className="text-right">Nominal</TableHead>
-                    <TableHead>Status Approval &amp; Pencairan</TableHead>
-                    <TableHead className="text-right">Aksi</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody className="text-xs">
-                  {items.map((item) => (
-                    <TableRow key={item.id} className="hover:bg-muted/20">
-                      <TableCell className="whitespace-nowrap">
-                        <p className="font-mono font-bold text-foreground">
-                          {item.refundNumber}
-                        </p>
+            <>
+              {/* Tampilan Kartu Mobile */}
+              <div className="md:hidden divide-y">
+                {items.map((item) => (
+                  <div key={item.id} className="p-4 space-y-2.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-bold text-foreground">
+                            {item.refundNumber}
+                          </span>
+                          {item.queueNumber ? (
+                            <span className="rounded-md bg-primary px-1.5 py-0.5 font-display text-[11px] font-bold tabular-nums text-primary-foreground">
+                              {item.queueNumber}
+                            </span>
+                          ) : null}
+                        </div>
                         <p className="text-[11px] text-muted-foreground">
-                          {formatDateTimeWib(item.createdAt)}
-                        </p>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <p className="font-mono font-semibold text-primary">
-                          #{item.orderNumber}
+                          Order{" "}
+                          <span className="font-mono font-semibold text-primary">
+                            #{item.orderNumber}
+                          </span>{" "}
+                          · {formatDateTimeWib(item.createdAt)}
                         </p>
                         <p className="text-[11px] text-muted-foreground">
                           Pengaju: {item.requesterName}
                         </p>
-                      </TableCell>
-                      <TableCell className="max-w-xs">
-                        <div className="flex flex-wrap items-center gap-1 mb-0.5">
-                          <Badge variant="outline" className="text-[10px]">
-                            {REFUND_RESOLUTION_LABELS[item.resolutionType]}
-                          </Badge>
-                          {item.evidenceCount > 0 ? (
-                            <Badge
-                              variant="secondary"
-                              className="text-[10px] gap-1"
-                            >
-                              <FileImage className="size-2.5" />
-                              {item.evidenceCount} bukti
-                            </Badge>
-                          ) : null}
-                        </div>
-                        <p className="truncate text-foreground" title={item.reason}>
-                          {item.reason}
-                        </p>
-                      </TableCell>
-                      <TableCell className="text-right font-mono font-bold whitespace-nowrap">
+                      </div>
+
+                      <div className="text-right shrink-0">
                         {item.resolutionType === "replacement" ? (
-                          <span className="text-primary">Rp 0 (KDS)</span>
+                          <span className="font-mono font-bold text-primary">
+                            Rp 0 (KDS)
+                          </span>
                         ) : (
-                          <span className="text-rose-600">
+                          <span className="font-mono font-bold text-rose-700">
                             {formatRupiah(item.amount)}
                           </span>
                         )}
-                      </TableCell>
-                      <TableCell className="space-y-1">
-                        <div>
-                          <Badge
-                            variant="outline"
-                            className={`text-[10px] font-semibold ${getApprovalBadgeClass(item.approvalStatus)}`}
-                          >
-                            {APPROVAL_STATUS_LABELS[item.approvalStatus]}
-                          </Badge>
-                        </div>
-                        {item.resolutionType === "replacement" &&
-                        item.replacementStatus ? (
-                          <div>
-                            <Badge
-                              variant="outline"
-                              className="text-[10px] bg-primary/10 text-primary border-primary/30 gap-1"
-                            >
-                              <ChefHat className="size-2.5" />
-                              {REPLACEMENT_STATUS_LABELS[item.replacementStatus]}
-                              {item.replacementOrderNumber
-                                ? ` · ${item.replacementOrderNumber}`
-                                : ""}
-                            </Badge>
-                          </div>
-                        ) : item.approvalStatus === "approved" ? (
-                          <div>
-                            <Badge
-                              variant="outline"
-                              className={`text-[10px] ${getPayoutBadgeClass(item.payoutStatus)}`}
-                            >
-                              {PAYOUT_STATUS_LABELS[item.payoutStatus]}
-                            </Badge>
-                          </div>
-                        ) : null}
-                      </TableCell>
-                      <TableCell className="text-right whitespace-nowrap">
-                        <Button
-                          type="button"
-                          variant={
-                            isAdmin &&
-                            item.approvalStatus === "pending_approval"
-                              ? "default"
-                              : "outline"
-                          }
-                          size="sm"
-                          onClick={() => void openDetail(item.id)}
-                          className="h-8 rounded-xl text-xs gap-1"
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Badge variant="outline" className="text-[10px]">
+                        {REFUND_RESOLUTION_LABELS[item.resolutionType]}
+                      </Badge>
+                      {item.evidenceCount > 0 ? (
+                        <Badge
+                          variant="secondary"
+                          className="text-[10px] gap-1"
                         >
-                          <Eye className="size-3.5" />
-                          {isAdmin &&
-                          item.approvalStatus === "pending_approval"
-                            ? "Tinjau"
-                            : "Detail"}
-                        </Button>
-                      </TableCell>
+                          <FileImage className="size-2.5" />
+                          {item.evidenceCount} bukti
+                        </Badge>
+                      ) : null}
+                    </div>
+
+                    <p className="text-foreground line-clamp-2">{item.reason}</p>
+
+                    {item.approvalStatus === "rejected" &&
+                    item.rejectionReason ? (
+                      <div className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-900">
+                        Alasan ditolak: {item.rejectionReason}
+                      </div>
+                    ) : null}
+
+                    <RefundStatusStack item={item} />
+
+                    <Button
+                      type="button"
+                      variant={
+                        isAdmin && item.approvalStatus === "pending_approval"
+                          ? "default"
+                          : "outline"
+                      }
+                      size="sm"
+                      onClick={() => void openDetail(item.id)}
+                      className="w-full h-10 rounded-xl text-xs gap-1.5"
+                    >
+                      <Eye className="size-3.5" />
+                      {isAdmin && item.approvalStatus === "pending_approval"
+                        ? "Tinjau Pengajuan"
+                        : "Lihat Detail & Riwayat"}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+
+              {/* Tampilan Tabel Desktop */}
+              <div className="hidden md:block overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="text-xs bg-muted/30">
+                      <TableHead>Nomor &amp; Waktu</TableHead>
+                      <TableHead>Order &amp; Antrean</TableHead>
+                      <TableHead>Jenis &amp; Alasan</TableHead>
+                      <TableHead className="text-right">Nominal</TableHead>
+                      <TableHead>Status &amp; Keputusan Admin</TableHead>
+                      <TableHead className="text-right">Aksi</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+                  </TableHeader>
+                  <TableBody className="text-xs">
+                    {items.map((item) => (
+                      <TableRow key={item.id} className="hover:bg-muted/20">
+                        <TableCell className="whitespace-nowrap align-top">
+                          <p className="font-mono font-bold text-foreground">
+                            {item.refundNumber}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {formatDateTimeWib(item.createdAt)}
+                          </p>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap align-top">
+                          <div className="flex items-center gap-1.5">
+                            {item.queueNumber ? (
+                              <span className="rounded-md bg-primary px-1.5 py-0.5 font-display text-[11px] font-bold tabular-nums text-primary-foreground">
+                                {item.queueNumber}
+                              </span>
+                            ) : null}
+                            <span className="font-mono font-semibold text-primary">
+                              #{item.orderNumber}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-muted-foreground mt-0.5">
+                            Kasir: {item.requesterName}
+                          </p>
+                        </TableCell>
+                        <TableCell className="max-w-xs align-top">
+                          <div className="flex flex-wrap items-center gap-1 mb-0.5">
+                            <Badge variant="outline" className="text-[10px]">
+                              {REFUND_RESOLUTION_LABELS[item.resolutionType]}
+                            </Badge>
+                            {item.evidenceCount > 0 ? (
+                              <Badge
+                                variant="secondary"
+                                className="text-[10px] gap-1"
+                              >
+                                <FileImage className="size-2.5" />
+                                {item.evidenceCount} bukti
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <p
+                            className="truncate text-foreground"
+                            title={item.reason}
+                          >
+                            {item.reason}
+                          </p>
+                          {item.approvalStatus === "rejected" &&
+                          item.rejectionReason ? (
+                            <p
+                              className="mt-1 truncate text-[11px] font-semibold text-rose-800"
+                              title={item.rejectionReason}
+                            >
+                              Alasan ditolak: {item.rejectionReason}
+                            </p>
+                          ) : null}
+                        </TableCell>
+                        <TableCell className="text-right font-mono font-bold whitespace-nowrap align-top">
+                          {item.resolutionType === "replacement" ? (
+                            <span className="text-primary">Rp 0 (KDS)</span>
+                          ) : (
+                            <span className="text-rose-700">
+                              {formatRupiah(item.amount)}
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell className="align-top">
+                          <RefundStatusStack item={item} />
+                        </TableCell>
+                        <TableCell className="text-right whitespace-nowrap align-top">
+                          <Button
+                            type="button"
+                            variant={
+                              isAdmin &&
+                              item.approvalStatus === "pending_approval"
+                                ? "default"
+                                : "outline"
+                            }
+                            size="sm"
+                            onClick={() => void openDetail(item.id)}
+                            className="h-8 rounded-xl text-xs gap-1"
+                          >
+                            <Eye className="size-3.5" />
+                            {isAdmin &&
+                            item.approvalStatus === "pending_approval"
+                              ? "Tinjau"
+                              : "Detail"}
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </>
           )}
         </CardContent>
       </Card>
@@ -531,7 +927,7 @@ function RefundDetailDialogBody({
     | "correct"
   >("view");
   const [reasonInput, setReasonInput] = useState("");
-  const [gatewayRefundId, setGatewayRefundId] = useState("");
+  const [midtransNote, setMidtransNote] = useState("");
   const [payoutRef, setPayoutRef] = useState("");
 
   // Correction state
@@ -681,17 +1077,22 @@ function RefundDetailDialogBody({
           onMutated(detail.id);
         }
       } else if (actionMode === "confirm_midtrans") {
-        const targetLeg = pendingMidtransAllocs[0];
-        const res = await confirmMidtransRefundAction({
+        const res = await recordMidtransRefundConfirmationNoteAction({
           refundId: detail.id,
-          gatewayRefundId: gatewayRefundId.trim(),
-          expectedAmount: targetLeg ? targetLeg.amount : detail.amount,
+          note: midtransNote.trim() || null,
         });
         if (!res.ok) toast.error(res.message);
         else {
-          toast.success(res.message);
+          if (res.data.savedNote) {
+            toast.success(res.message);
+          } else {
+            toast.info(res.message);
+          }
+          setMidtransNote("");
           setActionMode("view");
-          onMutated(detail.id);
+          if (res.data.savedNote) {
+            onMutated(detail.id);
+          }
         }
       } else if (actionMode === "manual_fallback") {
         const targetLeg = pendingMidtransAllocs[0];
@@ -730,14 +1131,203 @@ function RefundDetailDialogBody({
     }
   };
 
+  const canUploadEvidence =
+    isAdmin ||
+    (isOwnerKasir && !["rejected", "cancelled"].includes(detail.approvalStatus));
+
+  const renderAdminDecisionCallout = () => {
+    if (detail.approvalStatus === "pending_approval") {
+      return (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-3.5 text-amber-950 space-y-1">
+          <div className="flex items-center gap-2 font-bold">
+            <Clock3 className="size-4 text-amber-800 shrink-0" />
+            <span>Status Keputusan Admin: Menunggu Persetujuan</span>
+          </div>
+          <p className="text-xs text-amber-900">
+            Pengajuan ini sedang berada di antrean peninjauan Admin. Pengajuan
+            belum disetujui dan dana belum dicairkan.
+            {isOwnerKasir
+              ? " Anda masih dapat melampirkan bukti tambahan atau membatalkan pengajuan ini bila diperlukan."
+              : ""}
+          </p>
+        </div>
+      );
+    }
+
+    if (detail.approvalStatus === "rejected") {
+      return (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 p-3.5 text-rose-950 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold">
+              <XCircle className="size-4 text-rose-700 shrink-0" />
+              <span>Keputusan Admin: Pengajuan Ditolak</span>
+            </div>
+            {detail.reviewedAt ? (
+              <span className="text-[11px] font-medium text-rose-900">
+                {formatDateTimeWib(detail.reviewedAt)}
+                {detail.reviewerName ? ` · Oleh ${detail.reviewerName}` : ""}
+              </span>
+            ) : null}
+          </div>
+          <div className="rounded-lg border border-rose-200 bg-white/80 px-3 py-2 text-xs">
+            <p className="font-semibold text-rose-900">Alasan Penolakan Admin:</p>
+            <p className="mt-0.5 font-medium text-rose-950">
+              {detail.rejectionReason || "Tidak ada alasan penolakan tercatat."}
+            </p>
+          </div>
+          <p className="text-[11px] text-rose-900">
+            Tidak ada dana yang dicairkan dan status pesanan tidak diubah dari
+            pengajuan yang ditolak ini.
+          </p>
+        </div>
+      );
+    }
+
+    if (detail.approvalStatus === "cancelled") {
+      return (
+        <div className="rounded-xl border border-slate-300 bg-slate-100 p-3.5 text-slate-900 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold">
+              <Ban className="size-4 text-slate-700 shrink-0" />
+              <span>Status Pengajuan: Dibatalkan</span>
+            </div>
+            {detail.cancelledAt ? (
+              <span className="text-[11px] text-slate-700">
+                {formatDateTimeWib(detail.cancelledAt)}
+                {detail.cancellerName ? ` · Oleh ${detail.cancellerName}` : ""}
+              </span>
+            ) : null}
+          </div>
+          {detail.cancellationReason ? (
+            <p className="text-xs text-slate-800">
+              <span className="font-semibold">Alasan pembatalan:</span>{" "}
+              {detail.cancellationReason}
+            </p>
+          ) : null}
+        </div>
+      );
+    }
+
+    if (detail.resolutionType === "replacement") {
+      return (
+        <div className="rounded-xl border border-emerald-300 bg-emerald-50/80 p-3.5 text-emerald-950 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold">
+              <ChefHat className="size-4 text-emerald-800 shrink-0" />
+              <span>
+                Keputusan Admin: Disetujui untuk Penggantian Menu (Rp 0)
+              </span>
+            </div>
+            {detail.reviewedAt ? (
+              <span className="text-[11px] text-emerald-900">
+                {formatDateTimeWib(detail.reviewedAt)}
+                {detail.reviewerName ? ` · Oleh ${detail.reviewerName}` : ""}
+              </span>
+            ) : null}
+          </div>
+          <p className="text-xs text-emerald-900">
+            Status proses dapur:{" "}
+            <strong>
+              {detail.replacementStatus
+                ? REPLACEMENT_STATUS_LABELS[detail.replacementStatus]
+                : "Diproses"}
+            </strong>
+            {detail.replacementOrderNumber
+              ? ` · Tiket ${detail.replacementOrderNumber}`
+              : ""}
+            .
+          </p>
+          {detail.approvalNotes ? (
+            <p className="text-[11px] text-emerald-900">
+              Catatan Admin: {detail.approvalNotes}
+            </p>
+          ) : null}
+        </div>
+      );
+    }
+
+    const isPayoutDone = detail.payoutStatus === "completed";
+    const isPayoutProblem = ["failed", "reconciliation_required"].includes(
+      detail.payoutStatus,
+    );
+
+    return (
+      <div
+        className={cn(
+          "rounded-xl border p-3.5 space-y-1.5",
+          isPayoutDone
+            ? "border-emerald-300 bg-emerald-50/80 text-emerald-950"
+            : isPayoutProblem
+              ? "border-rose-300 bg-rose-50 text-rose-950"
+              : "border-amber-300 bg-amber-50/80 text-amber-950",
+        )}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold">
+            {isPayoutDone ? (
+              <CheckCircle2 className="size-4 text-emerald-800 shrink-0" />
+            ) : (
+              <AlertTriangle
+                className={cn(
+                  "size-4 shrink-0",
+                  isPayoutProblem ? "text-rose-700" : "text-amber-800",
+                )}
+              />
+            )}
+            <span>
+              Keputusan Admin: Disetujui ·{" "}
+              {isPayoutDone
+                ? "Pengembalian Dana Selesai"
+                : `Dana Belum Selesai (${PAYOUT_STATUS_LABELS[detail.payoutStatus]})`}
+            </span>
+          </div>
+          {detail.reviewedAt ? (
+            <span className="text-[11px]">
+              {formatDateTimeWib(detail.reviewedAt)}
+              {detail.reviewerName ? ` · Oleh ${detail.reviewerName}` : ""}
+            </span>
+          ) : null}
+        </div>
+        <p className="text-xs">
+          {isPayoutDone
+            ? `Dana sebesar ${formatRupiah(detail.amount)} telah selesai dicairkan${
+                detail.payoutCompletedAt
+                  ? ` pada ${formatDateTimeWib(detail.payoutCompletedAt)}`
+                  : ""
+              }${detail.payoutMethod ? ` melalui ${detail.payoutMethod.toUpperCase()}` : ""}.`
+            : isPayoutProblem
+              ? "Persetujuan Admin sudah diberikan, tetapi pencairan dana gagal atau membutuhkan rekonsiliasi manual Admin (fallback transfer bank / verifikasi Midtrans)."
+              : "Persetujuan Admin sudah diberikan, namun proses pengembalian dana ke pelanggan masih menunggu konfirmasi atau sedang diproses gateway Midtrans."}
+        </p>
+        {detail.gatewayRefundId || detail.payoutReference ? (
+          <p className="text-[11px] font-mono">
+            {detail.gatewayRefundId
+              ? `Gateway ID: ${detail.gatewayRefundId}`
+              : `Referensi Pencairan: ${detail.payoutReference}`}
+          </p>
+        ) : null}
+        {detail.approvalNotes ? (
+          <p className="text-[11px]">Catatan Admin: {detail.approvalNotes}</p>
+        ) : null}
+      </div>
+    );
+  };
+
   return (
     <>
       <DialogHeader className="p-4 sm:p-5 border-b bg-muted/20 shrink-0 text-left pr-12">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <DialogTitle className="text-base sm:text-lg font-bold flex items-center gap-2">
-              <RotateCcw className="size-5 text-primary" />
-              {detail.refundNumber} · Order #{detail.orderNumber}
+            <DialogTitle className="text-base sm:text-lg font-bold flex flex-wrap items-center gap-2">
+              <RotateCcw className="size-5 text-primary shrink-0" />
+              <span>
+                {detail.refundNumber} · Order #{detail.orderNumber}
+              </span>
+              {detail.queueNumber ? (
+                <span className="rounded-md bg-primary px-2 py-0.5 font-display text-xs font-bold tabular-nums text-primary-foreground">
+                  Antrean {detail.queueNumber}
+                </span>
+              ) : null}
             </DialogTitle>
             <DialogDescription className="text-xs">
               Diajukan oleh {detail.requesterName} (@{detail.requesterUsername}) pada{" "}
@@ -751,23 +1341,54 @@ function RefundDetailDialogBody({
             >
               {APPROVAL_STATUS_LABELS[detail.approvalStatus]}
             </Badge>
-            <Badge
-              variant="outline"
-              className={`text-[11px] ${getPayoutBadgeClass(detail.payoutStatus)}`}
-            >
-              {PAYOUT_STATUS_LABELS[detail.payoutStatus]}
-            </Badge>
+            {detail.resolutionType === "replacement" &&
+            detail.replacementStatus ? (
+              <Badge
+                variant="outline"
+                className="text-[11px] bg-primary/10 text-primary border-primary/30"
+              >
+                {REPLACEMENT_STATUS_LABELS[detail.replacementStatus]}
+              </Badge>
+            ) : detail.approvalStatus === "approved" ? (
+              <Badge
+                variant="outline"
+                className={`text-[11px] ${getPayoutBadgeClass(detail.payoutStatus)}`}
+              >
+                {PAYOUT_STATUS_LABELS[detail.payoutStatus]}
+              </Badge>
+            ) : null}
           </div>
         </div>
       </DialogHeader>
 
       <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5 text-xs">
-        {/* Ringkasan Keuangan & Kronologi */}
+        {renderAdminDecisionCallout()}
+
+        {/* Ringkasan Informasi Order, Komplain & Pembukuan */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div className="rounded-xl border p-3.5 space-y-1.5 bg-muted/20">
-            <p className="font-bold text-foreground">Rincian Komplain</p>
+            <p className="font-bold text-foreground">
+              Informasi Order &amp; Komplain
+            </p>
             <p>
-              <span className="text-muted-foreground">Penyelesaian:</span>{" "}
+              <span className="text-muted-foreground">Pesanan:</span>{" "}
+              <strong className="font-mono">#{detail.orderNumber}</strong>
+              {detail.queueNumber ? ` · Antrean ${detail.queueNumber}` : ""} ·{" "}
+              {detail.orderType === "dine_in"
+                ? detail.tableName
+                  ? `Dine-in (Meja ${detail.tableName})`
+                  : "Dine-in"
+                : "Takeaway"}
+            </p>
+            <p>
+              <span className="text-muted-foreground">Status Pembayaran Order:</span>{" "}
+              <strong>
+                {ORDER_PAYMENT_STATUS_LABELS[detail.orderPaymentStatus] ??
+                  detail.orderPaymentStatus}
+              </strong>
+            </p>
+            <p>
+              <span className="text-muted-foreground">Jenis Pengajuan:</span>{" "}
               <strong>{REFUND_RESOLUTION_LABELS[detail.resolutionType]}</strong>
             </p>
             <p>
@@ -782,16 +1403,6 @@ function RefundDetailDialogBody({
               <span className="text-muted-foreground">Kronologi:</span>{" "}
               {detail.chronology || "-"}
             </p>
-            {detail.rejectionReason ? (
-              <p className="text-rose-600 font-semibold">
-                Alasan Penolakan: {detail.rejectionReason}
-              </p>
-            ) : null}
-            {detail.cancellationReason ? (
-              <p className="text-rose-600 font-semibold">
-                Alasan Pembatalan: {detail.cancellationReason}
-              </p>
-            ) : null}
           </div>
 
           <div className="rounded-xl border p-3.5 space-y-1.5 bg-muted/20 font-mono">
@@ -800,13 +1411,25 @@ function RefundDetailDialogBody({
             </p>
             <div className="flex justify-between">
               <span className="font-sans text-muted-foreground">
-                Total Dikembalikan
+                Total Pengajuan Refund
               </span>
-              <strong className="text-sm text-rose-600">
+              <strong className="text-sm text-rose-700">
                 {detail.resolutionType === "replacement"
                   ? "Rp 0 (Replacement)"
                   : formatRupiah(detail.amount)}
               </strong>
+            </div>
+            <div className="flex justify-between text-[11px]">
+              <span className="font-sans text-muted-foreground">
+                Total Dibayar Order
+              </span>
+              <span>{formatRupiah(detail.orderPaidTotal)}</span>
+            </div>
+            <div className="flex justify-between text-[11px]">
+              <span className="font-sans text-muted-foreground">
+                Total Sudah Direfund (Order)
+              </span>
+              <span>{formatRupiah(detail.orderRefundedTotal)}</span>
             </div>
             <div className="flex justify-between text-[11px]">
               <span className="font-sans text-muted-foreground">
@@ -853,8 +1476,13 @@ function RefundDetailDialogBody({
                 <TableBody className="text-xs">
                   {detail.items.map((it) => (
                     <TableRow key={it.id}>
-                      <TableCell className="font-semibold">
-                        {it.productName}
+                      <TableCell>
+                        <p className="font-semibold">{it.productName}</p>
+                        {it.reason ? (
+                          <p className="text-[11px] text-muted-foreground">
+                            Catatan: {it.reason}
+                          </p>
+                        ) : null}
                       </TableCell>
                       <TableCell className="text-center font-mono">
                         {it.quantity}
@@ -891,22 +1519,22 @@ function RefundDetailDialogBody({
                   key={al.id}
                   className="rounded-xl border p-2.5 flex items-center justify-between gap-2"
                 >
-                  <div>
+                  <div className="min-w-0">
                     <p className="font-bold uppercase">
                       {al.payoutMethod}{" "}
                       <span className="text-muted-foreground font-normal">
                         ({al.paymentSource ?? al.paymentMethod ?? "-"})
                       </span>
                     </p>
-                    <p className="text-[11px] text-muted-foreground font-mono">
+                    <p className="text-[11px] text-muted-foreground font-mono truncate">
                       {al.gatewayRefundId
                         ? `Gateway: ${al.gatewayRefundId}`
                         : al.payoutReference
                           ? `Ref: ${al.payoutReference}`
-                          : "Belum ada ref"}
+                          : "Belum ada referensi pencairan"}
                     </p>
                   </div>
-                  <div className="text-right">
+                  <div className="text-right shrink-0 space-y-0.5">
                     <p className="font-mono font-bold">
                       {formatRupiah(al.amount)}
                     </p>
@@ -914,7 +1542,7 @@ function RefundDetailDialogBody({
                       variant="outline"
                       className={`text-[10px] ${getPayoutBadgeClass(al.payoutStatus)}`}
                     >
-                      {al.payoutStatus}
+                      {PAYOUT_STATUS_LABELS[al.payoutStatus] ?? al.payoutStatus}
                     </Badge>
                   </div>
                 </div>
@@ -930,7 +1558,7 @@ function RefundDetailDialogBody({
               <FileImage className="size-3.5 text-primary" />
               Bukti Foto &amp; Video ({detail.evidence.length})
             </p>
-            {isOwnerKasir || isAdmin ? (
+            {canUploadEvidence ? (
               <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold hover:bg-muted">
                 <Upload className="size-3" />
                 Unggah Bukti
@@ -972,12 +1600,100 @@ function RefundDetailDialogBody({
                       />
                     )
                   ) : null}
-                  <p className="text-[11px] font-medium truncate">
-                    {ev.fileName}
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-medium truncate">
+                      {ev.fileName}
+                    </p>
+                    {ev.signedUrl ? (
+                      <a
+                        href={ev.signedUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline shrink-0"
+                      >
+                        <ExternalLink className="size-3" />
+                        Buka
+                      </a>
+                    ) : null}
+                  </div>
                 </div>
               ))}
             </div>
+          )}
+        </div>
+
+        {/* Catatan Konfirmasi Midtrans (Opsional / Tindak Lanjut Admin) */}
+        {detail.midtransConfirmationNotes.length > 0 ? (
+          <div className="space-y-1.5">
+            <p className="font-bold text-foreground flex items-center gap-1.5">
+              <CreditCard className="size-3.5 text-blue-700" />
+              Catatan Konfirmasi Refund Midtrans ({detail.midtransConfirmationNotes.length})
+            </p>
+            <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3 space-y-2">
+              <p className="text-[11px] font-medium text-blue-950">
+                Catatan ini merupakan keterangan internal Admin dan tidak
+                dianggap sebagai bukti pencairan dana selesai.
+              </p>
+              <div className="space-y-1.5">
+                {detail.midtransConfirmationNotes.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="rounded-lg border border-blue-200/80 bg-white/90 px-3 py-2 space-y-0.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                      <span className="font-semibold text-foreground">
+                        {entry.actorName ?? "Admin"}
+                      </span>
+                      <span className="font-mono">
+                        {formatDateTimeWib(entry.recordedAt)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-foreground">{entry.note}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Riwayat Perubahan Status */}
+        <div className="space-y-2">
+          <p className="font-bold text-foreground flex items-center gap-1.5">
+            <History className="size-3.5 text-primary" />
+            Riwayat Perubahan Status ({detail.statusHistory.length})
+          </p>
+          {detail.statusHistory.length === 0 ? (
+            <p className="text-[11px] text-muted-foreground">
+              Belum ada catatan riwayat perubahan status.
+            </p>
+          ) : (
+            <ol className="space-y-2.5 border-l-2 border-border ml-2 pl-4">
+              {detail.statusHistory.map((ev) => (
+                <li key={ev.id} className="relative">
+                  <span
+                    className={cn(
+                      "absolute -left-[23px] top-1 size-3 rounded-full border-2",
+                      getTimelineDotClass(ev.tone),
+                    )}
+                    aria-hidden="true"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <p className="font-semibold text-foreground">{ev.title}</p>
+                    <span className="text-[11px] text-muted-foreground font-mono">
+                      {formatDateTimeWib(ev.occurredAt)}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">
+                    {ev.description}
+                  </p>
+                  {ev.actorName ? (
+                    <p className="text-[10px] text-muted-foreground mt-0.5">
+                      Pelaku: {ev.actorName}
+                    </p>
+                  ) : null}
+                </li>
+              ))}
+            </ol>
           )}
         </div>
 
@@ -985,7 +1701,7 @@ function RefundDetailDialogBody({
         {detail.corrections.length > 0 ? (
           <div className="space-y-1.5">
             <p className="font-bold text-foreground flex items-center gap-1.5">
-              <AlertTriangle className="size-3.5 text-amber-600" />
+              <AlertTriangle className="size-3.5 text-amber-700" />
               Catatan Koreksi Audit
             </p>
             {detail.corrections.map((c) => (
@@ -1057,19 +1773,38 @@ function RefundDetailDialogBody({
               ) : null}
 
               {actionMode === "confirm_midtrans" ? (
-                <div className="space-y-1.5">
-                  <p className="font-bold text-blue-800">
+                <div className="space-y-2">
+                  <p className="font-bold text-blue-900">
                     Konfirmasi Refund Gateway Midtrans
                   </p>
-                  <Label className="text-[11px]">
-                    Gateway Refund ID / Reference Key dari Midtrans
-                  </Label>
-                  <Input
-                    value={gatewayRefundId}
-                    onChange={(e) => setGatewayRefundId(e.target.value)}
-                    placeholder="Contoh: RF-MIDTRANS-..."
-                    className="h-8 text-xs font-mono bg-background"
-                  />
+                  <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-[11px] text-blue-950 space-y-1">
+                    <p className="font-semibold">
+                      Catatan internal tidak menandai refund selesai
+                    </p>
+                    <p>
+                      Sistem belum terhubung ke API refund otomatis Midtrans.
+                      Catatan yang disimpan di sini hanya menjadi riwayat tindak
+                      lanjut Admin dan status pencairan tetap belum selesai.
+                      Gunakan tombol <strong>Fallback Transfer Manual</strong>{" "}
+                      bila dana dikembalikan melalui transfer bank manual.
+                    </p>
+                  </div>
+                  <div className="space-y-1">
+                    <Label
+                      htmlFor="midtrans-confirmation-note"
+                      className="text-[11px] font-semibold"
+                    >
+                      Catatan Konfirmasi Refund (Opsional)
+                    </Label>
+                    <Textarea
+                      id="midtrans-confirmation-note"
+                      value={midtransNote}
+                      onChange={(e) => setMidtransNote(e.target.value)}
+                      placeholder="Tambahkan catatan terkait proses refund..."
+                      maxLength={500}
+                      className="text-xs bg-background min-h-[72px]"
+                    />
+                  </div>
                 </div>
               ) : null}
 
