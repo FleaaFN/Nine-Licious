@@ -4,10 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   Ban,
+  Banknote,
   CheckCircle2,
   ChefHat,
   Clock3,
-  CreditCard,
   ExternalLink,
   Eye,
   FileImage,
@@ -65,10 +65,9 @@ import {
   approveOrderRefundAction,
   attachRefundEvidenceAction,
   cancelOrderRefundAction,
-  completeRefundManualFallbackAction,
+  confirmCashRefundHandoverAction,
   getRefundDetailAction,
   getRefundManagementListAction,
-  recordMidtransRefundConfirmationNoteAction,
   recordRefundCorrectionAction,
   rejectOrderRefundAction,
   requestRefundEvidenceAction,
@@ -91,7 +90,6 @@ import {
 } from "@/lib/refunds/types";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
-import type { RefundPayoutMethod } from "@/types/database";
 
 type RefundManagementPanelProps = {
   userRole: string;
@@ -167,7 +165,7 @@ function getPayoutBadgeClass(status: string): string {
       return "bg-emerald-50 text-emerald-800 border-emerald-300";
     case "pending":
     case "processing":
-      return "bg-blue-50 text-blue-800 border-blue-300";
+      return "bg-amber-50 text-amber-900 border-amber-300";
     case "failed":
     case "reconciliation_required":
       return "bg-rose-50 text-rose-800 border-rose-300";
@@ -198,7 +196,7 @@ function sanitizeFile(name: string): string {
 }
 
 function RefundStatusStack({ item }: { item: RefundListItem }) {
-  const showIncompletePayoutWarning =
+  const waitingCashHandover =
     item.approvalStatus === "approved" &&
     item.resolutionType !== "replacement" &&
     item.payoutStatus !== "completed";
@@ -235,9 +233,16 @@ function RefundStatusStack({ item }: { item: RefundListItem }) {
           >
             {PAYOUT_STATUS_LABELS[item.payoutStatus]}
           </Badge>
-          {showIncompletePayoutWarning ? (
+          {waitingCashHandover ? (
             <p className="text-[11px] font-medium text-amber-900">
-              Dana belum selesai dicairkan
+              Menunggu penyerahan uang tunai
+            </p>
+          ) : item.payoutCompletedAt ? (
+            <p className="text-[11px] text-emerald-900">
+              Tunai diserahkan: {formatDateTimeWib(item.payoutCompletedAt)}
+              {item.payoutCompletedByName
+                ? ` · ${item.payoutCompletedByName}`
+                : ""}
             </p>
           ) : null}
         </div>
@@ -274,6 +279,7 @@ export function RefundManagementPanel({
     rejectedCount: 0,
     cancelledCount: 0,
     completedCount: 0,
+    cashHandoverPendingCount: 0,
     midtransPendingCount: 0,
     replacementActiveCount: 0,
     completedFinancialTotal: 0,
@@ -421,13 +427,13 @@ export function RefundManagementPanel({
               </CardTitle>
             </CardHeader>
           </Card>
-          <Card className="rounded-2xl border-blue-200 bg-blue-50/40">
+          <Card className="rounded-2xl border-sky-200 bg-sky-50/50">
             <CardHeader className="p-3.5 pb-1.5">
-              <CardDescription className="text-xs font-semibold text-blue-900">
-                Pending Gateway Midtrans
+              <CardDescription className="text-xs font-semibold text-sky-900">
+                Menunggu Penyerahan Tunai
               </CardDescription>
-              <CardTitle className="text-xl font-bold font-mono text-blue-800">
-                {summary.midtransPendingCount}
+              <CardTitle className="text-xl font-bold font-mono text-sky-900">
+                {summary.cashHandoverPendingCount}
               </CardTitle>
             </CardHeader>
           </Card>
@@ -489,8 +495,8 @@ export function RefundManagementPanel({
                 {summary.approvedCount}
               </CardTitle>
               <p className="text-[11px] text-emerald-900/85">
-                {summary.midtransPendingCount > 0
-                  ? `${summary.midtransPendingCount} masih proses pencairan`
+                {summary.cashHandoverPendingCount > 0
+                  ? `${summary.cashHandoverPendingCount} menunggu penyerahan tunai`
                   : "Keputusan disetujui Admin"}
               </p>
             </CardHeader>
@@ -724,6 +730,14 @@ export function RefundManagementPanel({
                       <Badge variant="outline" className="text-[10px]">
                         {REFUND_RESOLUTION_LABELS[item.resolutionType]}
                       </Badge>
+                      {item.resolutionType !== "replacement" ? (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] border-emerald-300 bg-emerald-50/70 text-emerald-900"
+                        >
+                          Tunai
+                        </Badge>
+                      ) : null}
                       {item.evidenceCount > 0 ? (
                         <Badge
                           variant="secondary"
@@ -810,6 +824,14 @@ export function RefundManagementPanel({
                             <Badge variant="outline" className="text-[10px]">
                               {REFUND_RESOLUTION_LABELS[item.resolutionType]}
                             </Badge>
+                            {item.resolutionType !== "replacement" ? (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] border-emerald-300 bg-emerald-50/70 text-emerald-900"
+                              >
+                                Tunai
+                              </Badge>
+                            ) : null}
                             {item.evidenceCount > 0 ? (
                               <Badge
                                 variant="secondary"
@@ -913,22 +935,27 @@ function RefundDetailDialogBody({
 }) {
   const [busy, setBusy] = useState(false);
 
-  // Admin approval state
+  // Admin approval & cash handover state
   const [approvalNotes, setApprovalNotes] = useState("");
-  const [shiftId, setShiftId] = useState("auto");
   const [actionMode, setActionMode] = useState<
     | "view"
     | "approve"
     | "reject"
     | "cancel"
     | "request_evidence"
-    | "confirm_midtrans"
-    | "manual_fallback"
+    | "handover_cash"
     | "correct"
   >("view");
   const [reasonInput, setReasonInput] = useState("");
-  const [midtransNote, setMidtransNote] = useState("");
-  const [payoutRef, setPayoutRef] = useState("");
+  const [handoverNotes, setHandoverNotes] = useState("");
+  const [handoverSource, setHandoverSource] = useState<string>(() => {
+    if (!detail) return isAdmin ? "out_of_shift" : "";
+    const ownShift = detail.openShifts.find((sh) =>
+      currentUserId ? sh.cashierId === currentUserId : !isAdmin,
+    );
+    return ownShift?.id ?? (isAdmin ? "out_of_shift" : "");
+  });
+  const [handoverIdempotencyKey, setHandoverIdempotencyKey] = useState("");
 
   // Correction state
   const [expectedAmt, setExpectedAmt] = useState(() =>
@@ -936,8 +963,6 @@ function RefundDetailDialogBody({
   );
   const [actualAmt, setActualAmt] = useState("");
   const [createSupp, setCreateSupp] = useState(false);
-  const [suppMethod, setSuppMethod] =
-    useState<RefundPayoutMethod>("cash");
 
   if (isLoading || !detail) {
     return (
@@ -960,20 +985,53 @@ function RefundDetailDialogBody({
   const canKasirCancelOwn =
     isOwnerKasir && detail.approvalStatus === "pending_approval";
   const canAdminCancel =
-    isAdmin &&
-    (detail.approvalStatus === "pending_approval" ||
-      (detail.approvalStatus === "approved" &&
-        detail.payoutStatus !== "completed" &&
-        detail.payoutStatus !== "processing" &&
-        detail.payoutStatus !== "reconciliation_required"));
+    isAdmin && detail.approvalStatus === "pending_approval";
+  const isHistoricalGatewayBlocked =
+    detail.approvalStatus === "approved" &&
+    detail.resolutionType !== "replacement" &&
+    (detail.payoutStatus === "processing" ||
+      detail.payoutStatus === "reconciliation_required");
+  const canConfirmCashHandover =
+    detail.approvalStatus === "approved" &&
+    detail.resolutionType !== "replacement" &&
+    detail.payoutStatus === "pending";
 
-  const pendingMidtransAllocs = detail.allocations.filter(
-    (a) =>
-      a.payoutMethod === "midtrans" &&
-      ["pending", "processing", "failed", "reconciliation_required"].includes(
-        a.payoutStatus,
-      ),
+  const ownOpenShifts = detail.openShifts.filter((sh) =>
+    currentUserId ? sh.cashierId === currentUserId : !isAdmin,
   );
+  const myOpenShift = ownOpenShifts[0];
+
+  const effectiveHandoverSource = isAdmin
+    ? handoverSource === "out_of_shift" ||
+      ownOpenShifts.some((sh) => sh.id === handoverSource)
+      ? handoverSource
+      : "out_of_shift"
+    : (myOpenShift?.id ?? "");
+  const selectedHandoverShift =
+    effectiveHandoverSource === "out_of_shift" || !effectiveHandoverSource
+      ? null
+      : (ownOpenShifts.find((sh) => sh.id === effectiveHandoverSource) ??
+        null);
+
+  let handoverBlockReason: string | null = null;
+  if (actionMode === "handover_cash") {
+    if (!isAdmin && !myOpenShift) {
+      handoverBlockReason =
+        "Anda belum memiliki shift kasir aktif. Buka shift terlebih dahulu sebelum menyerahkan uang tunai refund.";
+    } else if (
+      effectiveHandoverSource !== "out_of_shift" &&
+      !selectedHandoverShift
+    ) {
+      handoverBlockReason = isAdmin
+        ? "Pilih shift aktif milik Anda sendiri atau metode out_of_shift (Admin)."
+        : "Shift aktif Anda tidak ditemukan. Buka shift terlebih dahulu.";
+    } else if (
+      selectedHandoverShift &&
+      selectedHandoverShift.expectedCash < detail.amount
+    ) {
+      handoverBlockReason = `Saldo kas shift Anda (${formatRupiah(selectedHandoverShift.expectedCash)}) tidak mencukupi untuk refund sebesar ${formatRupiah(detail.amount)}.`;
+    }
+  }
 
   const handleUploadEvidence = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -1033,7 +1091,7 @@ function RefundDetailDialogBody({
       if (actionMode === "approve") {
         const res = await approveOrderRefundAction({
           refundId: detail.id,
-          shiftId: shiftId === "auto" ? null : shiftId,
+          shiftId: null,
           approvalNotes: approvalNotes.trim() || null,
           idempotencyKey: `apr-${detail.id}-${Date.now()}`,
         });
@@ -1076,35 +1134,26 @@ function RefundDetailDialogBody({
           setActionMode("view");
           onMutated(detail.id);
         }
-      } else if (actionMode === "confirm_midtrans") {
-        const res = await recordMidtransRefundConfirmationNoteAction({
-          refundId: detail.id,
-          note: midtransNote.trim() || null,
-        });
-        if (!res.ok) toast.error(res.message);
-        else {
-          if (res.data.savedNote) {
-            toast.success(res.message);
-          } else {
-            toast.info(res.message);
-          }
-          setMidtransNote("");
-          setActionMode("view");
-          if (res.data.savedNote) {
-            onMutated(detail.id);
-          }
+      } else if (actionMode === "handover_cash") {
+        if (handoverBlockReason) {
+          toast.error(handoverBlockReason);
+          return;
         }
-      } else if (actionMode === "manual_fallback") {
-        const targetLeg = pendingMidtransAllocs[0];
-        const res = await completeRefundManualFallbackAction({
+        const useOutOfShift =
+          isAdmin && effectiveHandoverSource === "out_of_shift";
+        const res = await confirmCashRefundHandoverAction({
           refundId: detail.id,
-          allocationId: targetLeg?.id ?? null,
-          payoutReference: payoutRef.trim(),
-          reason: reasonInput.trim(),
+          shiftId: useOutOfShift ? null : (selectedHandoverShift?.id ?? null),
+          useOutOfShift,
+          handoverNotes: handoverNotes.trim() || null,
+          idempotencyKey:
+            handoverIdempotencyKey ||
+            `handover-${detail.id}-${Date.now()}`,
         });
         if (!res.ok) toast.error(res.message);
         else {
           toast.success(res.message);
+          setHandoverNotes("");
           setActionMode("view");
           onMutated(detail.id);
         }
@@ -1115,8 +1164,8 @@ function RefundDetailDialogBody({
           actualAmount: Number.parseInt(actualAmt || "0", 10),
           reason: reasonInput.trim(),
           createSupplementalRefund: createSupp,
-          supplementalMethod: suppMethod,
-          shiftId: shiftId === "auto" ? null : shiftId,
+          supplementalMethod: "cash",
+          shiftId: null,
           idempotencyKey: `corr-${detail.id}-${Date.now()}`,
         });
         if (!res.ok) toast.error(res.message);
@@ -1247,9 +1296,33 @@ function RefundDetailDialogBody({
     }
 
     const isPayoutDone = detail.payoutStatus === "completed";
-    const isPayoutProblem = ["failed", "reconciliation_required"].includes(
-      detail.payoutStatus,
-    );
+
+    if (isHistoricalGatewayBlocked) {
+      return (
+        <div className="rounded-xl border border-rose-300 bg-rose-50/90 p-3.5 text-rose-950 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold">
+              <AlertTriangle className="size-4 text-rose-800 shrink-0" />
+              <span>
+                Refund Historis Midtrans · Membutuhkan Rekonsiliasi Gateway
+              </span>
+            </div>
+            {detail.reviewedAt ? (
+              <span className="text-[11px] text-rose-900">
+                {formatDateTimeWib(detail.reviewedAt)}
+                {detail.reviewerName ? ` · Oleh ${detail.reviewerName}` : ""}
+              </span>
+            ) : null}
+          </div>
+          <p className="text-xs text-rose-900">
+            Pengajuan ini memiliki status pencairan gateway{" "}
+            <strong>{PAYOUT_STATUS_LABELS[detail.payoutStatus]}</strong> dari
+            data historis pra-tunai dan tidak dapat langsung diserahkan secara
+            tunai maupun dibatalkan sebelum direkonsiliasi terlebih dahulu.
+          </p>
+        </div>
+      );
+    }
 
     return (
       <div
@@ -1257,9 +1330,7 @@ function RefundDetailDialogBody({
           "rounded-xl border p-3.5 space-y-1.5",
           isPayoutDone
             ? "border-emerald-300 bg-emerald-50/80 text-emerald-950"
-            : isPayoutProblem
-              ? "border-rose-300 bg-rose-50 text-rose-950"
-              : "border-amber-300 bg-amber-50/80 text-amber-950",
+            : "border-amber-300 bg-amber-50/80 text-amber-950",
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1267,18 +1338,12 @@ function RefundDetailDialogBody({
             {isPayoutDone ? (
               <CheckCircle2 className="size-4 text-emerald-800 shrink-0" />
             ) : (
-              <AlertTriangle
-                className={cn(
-                  "size-4 shrink-0",
-                  isPayoutProblem ? "text-rose-700" : "text-amber-800",
-                )}
-              />
+              <Banknote className="size-4 text-amber-800 shrink-0" />
             )}
             <span>
-              Keputusan Admin: Disetujui ·{" "}
               {isPayoutDone
-                ? "Pengembalian Dana Selesai"
-                : `Dana Belum Selesai (${PAYOUT_STATUS_LABELS[detail.payoutStatus]})`}
+                ? "Keputusan Admin: Disetujui · Uang Tunai Sudah Diserahkan"
+                : "Keputusan Admin: Disetujui · Menunggu Penyerahan Tunai"}
             </span>
           </div>
           {detail.reviewedAt ? (
@@ -1290,20 +1355,25 @@ function RefundDetailDialogBody({
         </div>
         <p className="text-xs">
           {isPayoutDone
-            ? `Dana sebesar ${formatRupiah(detail.amount)} telah selesai dicairkan${
+            ? `Uang tunai sebesar ${formatRupiah(detail.amount)} telah diserahkan kepada pelanggan${
                 detail.payoutCompletedAt
                   ? ` pada ${formatDateTimeWib(detail.payoutCompletedAt)}`
                   : ""
-              }${detail.payoutMethod ? ` melalui ${detail.payoutMethod.toUpperCase()}` : ""}.`
-            : isPayoutProblem
-              ? "Persetujuan Admin sudah diberikan, tetapi pencairan dana gagal atau membutuhkan rekonsiliasi manual Admin (fallback transfer bank / verifikasi Midtrans)."
-              : "Persetujuan Admin sudah diberikan, namun proses pengembalian dana ke pelanggan masih menunggu konfirmasi atau sedang diproses gateway Midtrans."}
+              }${
+                detail.payoutCompletedByName
+                  ? ` oleh ${detail.payoutCompletedByName}`
+                  : ""
+              }.`
+            : `Persetujuan Admin bersifat final dan tidak dapat dibatalkan. Uang tunai sebesar ${formatRupiah(detail.amount)} wajib menunggu konfirmasi penyerahan oleh Admin atau Kasir aktif. Bila terdapat selisih nominal setelah selesai, gunakan mekanisme Koreksi Nominal.`}
         </p>
-        {detail.gatewayRefundId || detail.payoutReference ? (
+        {detail.handoverNotes ? (
+          <p className="text-[11px]">
+            Catatan Penyerahan Tunai: {detail.handoverNotes}
+          </p>
+        ) : null}
+        {detail.payoutReference ? (
           <p className="text-[11px] font-mono">
-            {detail.gatewayRefundId
-              ? `Gateway ID: ${detail.gatewayRefundId}`
-              : `Referensi Pencairan: ${detail.payoutReference}`}
+            Referensi Arsip: {detail.payoutReference}
           </p>
         ) : null}
         {detail.approvalNotes ? (
@@ -1391,6 +1461,27 @@ function RefundDetailDialogBody({
               <span className="text-muted-foreground">Jenis Pengajuan:</span>{" "}
               <strong>{REFUND_RESOLUTION_LABELS[detail.resolutionType]}</strong>
             </p>
+            <p>
+              <span className="text-muted-foreground">
+                Metode Pengembalian:
+              </span>{" "}
+              <strong>
+                {detail.resolutionType === "replacement"
+                  ? "Penggantian Menu (KDS)"
+                  : "Tunai (Cash)"}
+              </strong>
+            </p>
+            {detail.payoutCompletedAt ? (
+              <p>
+                <span className="text-muted-foreground">
+                  Diserahkan Tunai Pada:
+                </span>{" "}
+                <strong>{formatDateTimeWib(detail.payoutCompletedAt)}</strong>
+                {detail.payoutCompletedByName
+                  ? ` · Oleh ${detail.payoutCompletedByName}`
+                  : ""}
+              </p>
+            ) : null}
             <p>
               <span className="text-muted-foreground">Kategori:</span>{" "}
               {REFUND_REASON_CATEGORY_LABELS[detail.reasonCategory]}
@@ -1510,8 +1601,8 @@ function RefundDetailDialogBody({
         {detail.allocations.length > 0 ? (
           <div className="space-y-1.5">
             <p className="font-bold text-foreground flex items-center gap-1.5">
-              <CreditCard className="size-3.5 text-primary" />
-              Alokasi Pencairan per Pembayaran
+              <Banknote className="size-3.5 text-primary" />
+              Alokasi Pengembalian Dana Tunai
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {detail.allocations.map((al) => (
@@ -1521,17 +1612,15 @@ function RefundDetailDialogBody({
                 >
                   <div className="min-w-0">
                     <p className="font-bold uppercase">
-                      {al.payoutMethod}{" "}
+                      {al.payoutMethod === "cash" ? "Tunai" : al.payoutMethod}{" "}
                       <span className="text-muted-foreground font-normal">
-                        ({al.paymentSource ?? al.paymentMethod ?? "-"})
+                        (Asal bayar: {al.paymentSource ?? al.paymentMethod ?? "-"})
                       </span>
                     </p>
                     <p className="text-[11px] text-muted-foreground font-mono truncate">
-                      {al.gatewayRefundId
-                        ? `Gateway: ${al.gatewayRefundId}`
-                        : al.payoutReference
-                          ? `Ref: ${al.payoutReference}`
-                          : "Belum ada referensi pencairan"}
+                      {al.payoutCompletedAt
+                        ? `Diserahkan ${formatDateTimeWib(al.payoutCompletedAt)}`
+                        : "Menunggu penyerahan tunai"}
                     </p>
                   </div>
                   <div className="text-right shrink-0 space-y-0.5">
@@ -1622,40 +1711,6 @@ function RefundDetailDialogBody({
           )}
         </div>
 
-        {/* Catatan Konfirmasi Midtrans (Opsional / Tindak Lanjut Admin) */}
-        {detail.midtransConfirmationNotes.length > 0 ? (
-          <div className="space-y-1.5">
-            <p className="font-bold text-foreground flex items-center gap-1.5">
-              <CreditCard className="size-3.5 text-blue-700" />
-              Catatan Konfirmasi Refund Midtrans ({detail.midtransConfirmationNotes.length})
-            </p>
-            <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3 space-y-2">
-              <p className="text-[11px] font-medium text-blue-950">
-                Catatan ini merupakan keterangan internal Admin dan tidak
-                dianggap sebagai bukti pencairan dana selesai.
-              </p>
-              <div className="space-y-1.5">
-                {detail.midtransConfirmationNotes.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="rounded-lg border border-blue-200/80 bg-white/90 px-3 py-2 space-y-0.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
-                      <span className="font-semibold text-foreground">
-                        {entry.actorName ?? "Admin"}
-                      </span>
-                      <span className="font-mono">
-                        {formatDateTimeWib(entry.recordedAt)}
-                      </span>
-                    </div>
-                    <p className="text-xs text-foreground">{entry.note}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        ) : null}
-
         {/* Riwayat Perubahan Status */}
         <div className="space-y-2">
           <p className="font-bold text-foreground flex items-center gap-1.5">
@@ -1736,27 +1791,13 @@ function RefundDetailDialogBody({
                     Konfirmasi Persetujuan Admin
                   </p>
                   {detail.resolutionType !== "replacement" ? (
-                    <div className="space-y-1">
-                      <Label className="text-[11px]">
-                        Shift Kasir (untuk payout Tunai)
-                      </Label>
-                      <Select value={shiftId} onValueChange={setShiftId}>
-                        <SelectTrigger className="h-8 text-xs bg-background">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="auto">
-                            Otomatis (Shift aktif saya / out-of-shift)
-                          </SelectItem>
-                          {detail.openShifts.map((sh) => (
-                            <SelectItem key={sh.id} value={sh.id}>
-                              {sh.cashierName} · Kas{" "}
-                              {formatRupiah(sh.expectedCash)}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
+                    <p className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-950">
+                      Persetujuan akan meneruskan instruksi KDS bila masih ada
+                      item aktif di dapur. Uang tunai sebesar{" "}
+                      <strong>{formatRupiah(detail.amount)}</strong> TIDAK
+                      langsung dipotong dan wajib dikonfirmasi secara terpisah
+                      saat uang tunai diserahkan kepada pelanggan.
+                    </p>
                   ) : null}
                   <div className="space-y-1">
                     <Label className="text-[11px]">
@@ -1772,65 +1813,89 @@ function RefundDetailDialogBody({
                 </>
               ) : null}
 
-              {actionMode === "confirm_midtrans" ? (
-                <div className="space-y-2">
-                  <p className="font-bold text-blue-900">
-                    Konfirmasi Refund Gateway Midtrans
+              {actionMode === "handover_cash" ? (
+                <div className="space-y-2.5">
+                  <p className="font-bold text-emerald-900 flex items-center gap-1.5">
+                    <Banknote className="size-4 text-emerald-700 shrink-0" />
+                    Konfirmasi Penyerahan Uang Tunai kepada Pelanggan
                   </p>
-                  <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-[11px] text-blue-950 space-y-1">
-                    <p className="font-semibold">
-                      Catatan internal tidak menandai refund selesai
-                    </p>
-                    <p>
-                      Sistem belum terhubung ke API refund otomatis Midtrans.
-                      Catatan yang disimpan di sini hanya menjadi riwayat tindak
-                      lanjut Admin dan status pencairan tetap belum selesai.
-                      Gunakan tombol <strong>Fallback Transfer Manual</strong>{" "}
-                      bila dana dikembalikan melalui transfer bank manual.
-                    </p>
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-950 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>Metode Pengembalian</span>
+                      <strong className="uppercase">Tunai (Cash)</strong>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>Nominal Uang Diserahkan</span>
+                      <strong className="font-mono text-sm">
+                        {formatRupiah(detail.amount)}
+                      </strong>
+                    </div>
                   </div>
+
+                  {isAdmin ? (
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-semibold">
+                        Sumber Kas Pengeluaran Tunai *
+                      </Label>
+                      <Select
+                        value={effectiveHandoverSource}
+                        onValueChange={setHandoverSource}
+                      >
+                        <SelectTrigger className="h-8 text-xs bg-background">
+                          <SelectValue placeholder="Pilih sumber kas..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {ownOpenShifts.map((sh) => (
+                            <SelectItem key={sh.id} value={sh.id}>
+                              Shift Aktif Saya ({sh.cashierName}) · Kas{" "}
+                              {formatRupiah(sh.expectedCash)}
+                            </SelectItem>
+                          ))}
+                          <SelectItem value="out_of_shift">
+                            Di luar shift kasir (out_of_shift, Kas Admin pusat)
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                      {ownOpenShifts.length === 0 ? (
+                        <p className="text-[11px] text-muted-foreground">
+                          Anda tidak memiliki shift terbuka sendiri; pengeluaran
+                          menggunakan metode out_of_shift tanpa mengubah saldo
+                          laci kasir lain.
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : myOpenShift ? (
+                    <div className="rounded-lg border bg-background px-3 py-2 text-[11px] space-y-0.5">
+                      <p className="font-semibold text-foreground">
+                        Sumber Kas: Shift Aktif Anda ({myOpenShift.cashierName})
+                      </p>
+                      <p className="text-muted-foreground font-mono">
+                        Saldo Kas Laci Tersedia:{" "}
+                        {formatRupiah(myOpenShift.expectedCash)}
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {handoverBlockReason ? (
+                    <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-900">
+                      {handoverBlockReason}
+                    </div>
+                  ) : null}
+
                   <div className="space-y-1">
                     <Label
-                      htmlFor="midtrans-confirmation-note"
+                      htmlFor="cash-handover-notes"
                       className="text-[11px] font-semibold"
                     >
-                      Catatan Konfirmasi Refund (Opsional)
+                      Catatan Penyerahan Tunai (Opsional)
                     </Label>
                     <Textarea
-                      id="midtrans-confirmation-note"
-                      value={midtransNote}
-                      onChange={(e) => setMidtransNote(e.target.value)}
-                      placeholder="Tambahkan catatan terkait proses refund..."
+                      id="cash-handover-notes"
+                      value={handoverNotes}
+                      onChange={(e) => setHandoverNotes(e.target.value)}
+                      placeholder="Tambahkan keterangan penyerahan uang tunai kepada pelanggan..."
                       maxLength={500}
-                      className="text-xs bg-background min-h-[72px]"
-                    />
-                  </div>
-                </div>
-              ) : null}
-
-              {actionMode === "manual_fallback" ? (
-                <div className="space-y-2">
-                  <p className="font-bold text-rose-700">
-                    Fallback Transfer Bank Manual Pengganti Midtrans
-                  </p>
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">
-                      Nomor Referensi Transfer Bank *
-                    </Label>
-                    <Input
-                      value={payoutRef}
-                      onChange={(e) => setPayoutRef(e.target.value)}
-                      placeholder="Nomor bukti/referensi mutasi bank..."
-                      className="h-8 text-xs font-mono bg-background"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">Alasan Fallback *</Label>
-                    <Textarea
-                      value={reasonInput}
-                      onChange={(e) => setReasonInput(e.target.value)}
-                      placeholder="Alasan tidak melalui gateway Midtrans..."
-                      className="text-xs bg-background min-h-[60px]"
+                      className="text-xs bg-background min-h-[68px]"
                     />
                   </div>
                 </div>
@@ -1874,21 +1939,11 @@ function RefundDetailDialogBody({
                     </label>
                   </div>
                   {createSupp ? (
-                    <Select
-                      value={suppMethod}
-                      onValueChange={(v) =>
-                        setSuppMethod(v as RefundPayoutMethod)
-                      }
-                    >
-                      <SelectTrigger className="h-8 text-xs bg-background">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="cash">Tunai</SelectItem>
-                        <SelectItem value="transfer">Transfer Bank</SelectItem>
-                        <SelectItem value="manual">Manual</SelectItem>
-                      </SelectContent>
-                    </Select>
+                    <p className="rounded-lg border bg-background px-3 py-2 text-[11px] text-muted-foreground">
+                      Metode Refund Tambahan: <strong className="text-foreground">Tunai (Cash)</strong>.
+                      Setelah dicatat, konfirmasi penyerahan uang tunai
+                      dilakukan melalui langkah serah terima terpisah.
+                    </p>
                   ) : null}
                   <div>
                     <Label className="text-[11px]">Alasan Koreksi *</Label>
@@ -1936,14 +1991,20 @@ function RefundDetailDialogBody({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={busy}
+                  disabled={
+                    busy ||
+                    (actionMode === "handover_cash" &&
+                      Boolean(handoverBlockReason))
+                  }
                   onClick={() => void runAction()}
                   className="h-8 rounded-xl text-xs gap-1.5"
                 >
                   {busy ? (
                     <Loader2 className="size-3.5 animate-spin" />
                   ) : null}
-                  Simpan Keputusan
+                  {actionMode === "handover_cash"
+                    ? "Konfirmasi Uang Sudah Diserahkan"
+                    : "Simpan Keputusan"}
                 </Button>
               </div>
             </div>
@@ -1987,28 +2048,21 @@ function RefundDetailDialogBody({
             </>
           ) : null}
 
-          {isAdmin && pendingMidtransAllocs.length > 0 ? (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => setActionMode("confirm_midtrans")}
-                className="h-8 rounded-xl text-xs gap-1 bg-blue-700 hover:bg-blue-800 text-white"
-              >
-                <CheckCircle2 className="size-3.5" />
-                Konfirmasi Midtrans
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setActionMode("manual_fallback")}
-                className="h-8 rounded-xl text-xs gap-1"
-              >
-                <CreditCard className="size-3.5" />
-                Fallback Transfer Manual
-              </Button>
-            </>
+          {canConfirmCashHandover ? (
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                setHandoverIdempotencyKey(
+                  `handover-${detail.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                );
+                setActionMode("handover_cash");
+              }}
+              className="h-8 rounded-xl text-xs gap-1 bg-emerald-700 hover:bg-emerald-800 text-white"
+            >
+              <Banknote className="size-3.5" />
+              Konfirmasi Penyerahan Tunai
+            </Button>
           ) : null}
 
           {isAdmin &&

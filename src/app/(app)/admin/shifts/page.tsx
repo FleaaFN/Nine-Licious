@@ -6,9 +6,13 @@ import {
 import { requireRole } from "@/lib/auth/guards";
 import {
   getAllActiveShiftsAction,
+  getOutOfShiftCashRefundsAction,
   getShiftHistoryAction,
 } from "@/lib/shifts/actions";
-import type { ShiftWithCashier } from "@/lib/shifts/types";
+import type {
+  OutOfShiftCashRefundSummary,
+  ShiftWithCashier,
+} from "@/lib/shifts/types";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -20,8 +24,13 @@ export default async function AdminShiftsPage() {
   let activeShifts: ShiftWithCashier[] = [];
   let allShifts: ShiftWithCashier[] = [];
   let cashiers: CashierProfile[] = [];
+  let outOfShiftRefunds: OutOfShiftCashRefundSummary = {
+    totalAmount: 0,
+    count: 0,
+    items: [],
+  };
 
-  const [activeRes, histRes, cashiersRes] = await Promise.all([
+  const [activeRes, histRes, cashiersRes, outOfShiftRes] = await Promise.all([
     getAllActiveShiftsAction(),
     getShiftHistoryAction({ limit: 100 }),
     supabase
@@ -31,6 +40,7 @@ export default async function AdminShiftsPage() {
           .eq("role", "kasir")
           .order("full_name", { ascending: true })
       : Promise.resolve({ data: [] }),
+    getOutOfShiftCashRefundsAction({ limit: 500 }),
   ]);
 
   if (activeRes.ok && activeRes.data) {
@@ -45,6 +55,10 @@ export default async function AdminShiftsPage() {
     cashiers = cashiersRes.data as CashierProfile[];
   }
 
+  if (outOfShiftRes.ok && outOfShiftRes.data) {
+    outOfShiftRefunds = outOfShiftRes.data;
+  }
+
   return (
     <div className="flex flex-col flex-1 min-h-0 space-y-4">
       <PageHeader
@@ -56,6 +70,7 @@ export default async function AdminShiftsPage() {
         activeShifts={activeShifts}
         allShifts={allShifts}
         cashiers={cashiers}
+        outOfShiftRefunds={outOfShiftRefunds}
       />
     </div>
   );

@@ -514,8 +514,14 @@ function ReceiptModalContent({
                     {visibleRefunds.map((r) => (
                       <div key={r.id} className="flex justify-between gap-2">
                         <span>
-                          {r.refund_number} ({r.refund_method.toUpperCase()}
-                          {r.status === "pending" ? " · PENDING" : ""})
+                          {r.refund_number} (
+                          {r.refund_method === "cash"
+                            ? "TUNAI"
+                            : r.refund_method.toUpperCase()}
+                          {r.status === "pending"
+                            ? " · MENUNGGU PENYERAHAN TUNAI"
+                            : ""}
+                          )
                         </span>
                         <span className="shrink-0">
                           -Rp {r.amount.toLocaleString("id-ID")}

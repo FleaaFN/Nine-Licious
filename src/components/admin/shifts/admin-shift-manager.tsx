@@ -67,11 +67,19 @@ import {
 } from "@/lib/shifts/actions";
 import { broadcastGlobalShiftChanged } from "@/lib/shifts/realtime";
 import { exportShiftsCsvAction } from "@/lib/export/actions";
-import { downloadCsvInBrowser } from "@/lib/export/csv";
-import { getJakartaDateDaysAgo, getJakartaDateToday } from "@/lib/reports/calculations";
+import {
+  downloadCsvInBrowser,
+  formatJakartaDateTime,
+} from "@/lib/export/csv";
+import {
+  getJakartaDateDaysAgo,
+  getJakartaDateToday,
+  toJakartaDateString,
+} from "@/lib/reports/calculations";
 import type {
   CashMovement,
   CashMovementType,
+  OutOfShiftCashRefundSummary,
   ShiftSummary,
   ShiftWithCashier,
 } from "@/lib/shifts/types";
@@ -122,12 +130,20 @@ export type AdminShiftManagerProps = {
   activeShifts: ShiftWithCashier[];
   allShifts: ShiftWithCashier[];
   cashiers: CashierProfile[];
+  outOfShiftRefunds?: OutOfShiftCashRefundSummary;
+};
+
+const EMPTY_OUT_OF_SHIFT_SUMMARY: OutOfShiftCashRefundSummary = {
+  totalAmount: 0,
+  count: 0,
+  items: [],
 };
 
 export function AdminShiftManager({
   activeShifts,
   allShifts,
   cashiers,
+  outOfShiftRefunds = EMPTY_OUT_OF_SHIFT_SUMMARY,
 }: AdminShiftManagerProps) {
   const router = useRouter();
 
@@ -233,6 +249,48 @@ export function AdminShiftManager({
       return true;
     });
   }, [allShifts, cashierFilter, statusFilter, dateFilter, customDate, searchQuery]);
+
+  // Rekap pengeluaran refund tunai Admin di luar shift (shift_id IS NULL)
+  // terpisah dari saldo laci kasir. Mengikuti filter tanggal & pencarian aktif.
+  const filteredOutOfShiftItems = useMemo(() => {
+    if (cashierFilter !== "all") {
+      return [];
+    }
+    const todayWib = getJakartaDateToday();
+    const sevenDaysAgoWib = getJakartaDateDaysAgo(7);
+    const thirtyDaysAgoWib = getJakartaDateDaysAgo(30);
+    const q = searchQuery.trim().toLowerCase();
+
+    return outOfShiftRefunds.items.filter((item) => {
+      const itemWibDate = toJakartaDateString(item.createdAt);
+      if (dateFilter === "today" && itemWibDate !== todayWib) {
+        return false;
+      }
+      if (dateFilter === "7d" && itemWibDate < sevenDaysAgoWib) {
+        return false;
+      }
+      if (dateFilter === "30d" && itemWibDate < thirtyDaysAgoWib) {
+        return false;
+      }
+      if (dateFilter === "custom" && customDate && itemWibDate !== customDate) {
+        return false;
+      }
+      if (q) {
+        const hit =
+          item.actorName.toLowerCase().includes(q) ||
+          item.actorUsername.toLowerCase().includes(q) ||
+          item.reason.toLowerCase().includes(q) ||
+          (item.refundNumber?.toLowerCase().includes(q) ?? false) ||
+          (item.orderNumber?.toLowerCase().includes(q) ?? false);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [outOfShiftRefunds.items, cashierFilter, dateFilter, customDate, searchQuery]);
+
+  const filteredOutOfShiftTotal = useMemo(() => {
+    return filteredOutOfShiftItems.reduce((sum, item) => sum + item.amount, 0);
+  }, [filteredOutOfShiftItems]);
 
   const isFiltered =
     cashierFilter !== "all" ||
@@ -819,6 +877,91 @@ export function AdminShiftManager({
                       </TableRow>
                     );
                   })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* SECTION 4: REKAP PENGELUARAN REFUND TUNAI DI LUAR SHIFT (ADMIN out_of_shift) */}
+      <Card className="rounded-2xl shadow-2xs border-amber-200/70">
+        <CardHeader className="p-5 pb-3 border-b bg-amber-50/40">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <CardTitle className="text-base font-bold flex items-center gap-2">
+                <Receipt className="size-4.5 text-amber-700" />
+                Pengeluaran Refund Tunai di Luar Shift (out_of_shift)
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Rekap kas pusat Admin di luar laci kasir. Pengeluaran ini tidak mengurangi saldo expected cash shift kasir mana pun.
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Badge
+                variant="outline"
+                className="rounded-lg bg-white text-amber-900 border-amber-300 font-mono font-bold text-xs px-2.5 py-1"
+              >
+                {filteredOutOfShiftItems.length} Transaksi ·{" "}
+                {formatRupiah(filteredOutOfShiftTotal)}
+              </Badge>
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent className="p-0">
+          {filteredOutOfShiftItems.length === 0 ? (
+            <div className="p-6 text-center text-xs text-muted-foreground">
+              {cashierFilter !== "all"
+                ? "Rekap out_of_shift milik Admin pusat disembunyikan saat filter kasir tertentu dipilih."
+                : "Tidak ada pengeluaran refund tunai di luar shift pada filter saat ini."}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow className="text-xs">
+                    <TableHead>Waktu (WIB)</TableHead>
+                    <TableHead>No. Refund / Order</TableHead>
+                    <TableHead>Petugas Admin</TableHead>
+                    <TableHead>Alasan / Keterangan</TableHead>
+                    <TableHead className="text-right">Nominal Keluar</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody className="text-xs">
+                  {filteredOutOfShiftItems.map((item) => (
+                    <TableRow key={item.id}>
+                      <TableCell className="font-mono text-muted-foreground whitespace-nowrap">
+                        {formatJakartaDateTime(item.createdAt)}
+                      </TableCell>
+                      <TableCell className="font-mono">
+                        <div className="space-y-0.5">
+                          <p className="font-bold text-foreground">
+                            {item.refundNumber || "-"}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {item.orderNumber ? `#${item.orderNumber}` : "-"}
+                          </p>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="space-y-0.5">
+                          <p className="font-semibold text-foreground">
+                            {item.actorName}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            @{item.actorUsername}
+                          </p>
+                        </div>
+                      </TableCell>
+                      <TableCell className="max-w-xs truncate text-muted-foreground" title={item.reason}>
+                        {item.reason}
+                      </TableCell>
+                      <TableCell className="text-right font-mono font-bold text-rose-700">
+                        -{formatRupiah(item.amount)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
                 </TableBody>
               </Table>
             </div>

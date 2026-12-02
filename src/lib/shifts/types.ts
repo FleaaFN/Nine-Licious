@@ -118,3 +118,23 @@ export const recordCashMovementSchema = z.object({
 });
 
 export type RecordCashMovementInput = z.infer<typeof recordCashMovementSchema>;
+
+export type OutOfShiftCashRefundItem = {
+  id: string;
+  amount: number;
+  reason: string;
+  orderId: string | null;
+  orderNumber: string | null;
+  refundId: string | null;
+  refundNumber: string | null;
+  createdBy: string;
+  actorName: string;
+  actorUsername: string;
+  createdAt: string;
+};
+
+export type OutOfShiftCashRefundSummary = {
+  totalAmount: number;
+  count: number;
+  items: OutOfShiftCashRefundItem[];
+};

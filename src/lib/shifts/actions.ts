@@ -2,7 +2,7 @@
 
 import type { z } from "zod";
 import { revalidatePath } from "next/cache";
-import { getCashierActor } from "@/lib/auth/session";
+import { getAdminActor, getCashierActor } from "@/lib/auth/session";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatOnDutyCashierLabel } from "./format";
@@ -12,6 +12,8 @@ import {
   recordCashMovementSchema,
   type CashMovement,
   type GlobalActiveShiftStatus,
+  type OutOfShiftCashRefundItem,
+  type OutOfShiftCashRefundSummary,
   type Shift,
   type ShiftActionResult,
   type ShiftStatus,
@@ -776,5 +778,120 @@ export async function getShiftHistoryAction(options?: {
     ok: true,
     message: "Riwayat shift berhasil dimuat.",
     data: (data as unknown as ShiftWithCashier[]) || [],
+  };
+}
+
+/**
+ * Mengambil rekap pengeluaran refund tunai Admin di luar shift kasir (`shift_id IS NULL`).
+ * Khusus Admin; tidak pernah dicampurkan ke saldo expected_cash laci kasir mana pun.
+ */
+export async function getOutOfShiftCashRefundsAction(options?: {
+  startDate?: string;
+  endDate?: string;
+  limit?: number;
+}): Promise<ShiftActionResult<OutOfShiftCashRefundSummary>> {
+  const adminActor = await getAdminActor();
+  if (!adminActor.ok) {
+    return { ok: false, message: adminActor.message };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) {
+    return { ok: false, message: "Klien database tidak tersedia." };
+  }
+
+  const limit = Math.min(Math.max(1, options?.limit || 500), 2000);
+
+  let query = supabase
+    .from("cash_movements")
+    .select(
+      "id, amount, reason, order_id, refund_id, created_by, created_at, creator:profiles!cash_movements_created_by_fkey(full_name, username)",
+    )
+    .is("shift_id", null)
+    .eq("movement_type", "cash_refund")
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  if (options?.startDate) {
+    query = query.gte("created_at", `${options.startDate}T00:00:00+07:00`);
+  }
+  if (options?.endDate) {
+    query = query.lte("created_at", `${options.endDate}T23:59:59.999+07:00`);
+  }
+
+  const { data: rawRows, error } = await query;
+  if (error) {
+    return {
+      ok: false,
+      message: `Gagal memuat rekap pengeluaran out_of_shift: ${error.message}`,
+    };
+  }
+
+  type RawOutMovement = {
+    id: string;
+    amount: number;
+    reason: string;
+    order_id: string | null;
+    refund_id: string | null;
+    created_by: string;
+    created_at: string;
+    creator?:
+      | { full_name?: string | null; username?: string | null }
+      | Array<{ full_name?: string | null; username?: string | null }>
+      | null;
+  };
+
+  const rows = (rawRows ?? []) as RawOutMovement[];
+  const orderIds = Array.from(
+    new Set(rows.map((r) => r.order_id).filter((id): id is string => Boolean(id))),
+  );
+  const refundIds = Array.from(
+    new Set(rows.map((r) => r.refund_id).filter((id): id is string => Boolean(id))),
+  );
+
+  const [ordersRes, refundsRes] = await Promise.all([
+    orderIds.length > 0
+      ? supabase.from("orders").select("id, order_number").in("id", orderIds)
+      : Promise.resolve({ data: [] as Array<{ id: string; order_number: string }> }),
+    refundIds.length > 0
+      ? supabase.from("refunds").select("id, refund_number").in("id", refundIds)
+      : Promise.resolve({ data: [] as Array<{ id: string; refund_number: string }> }),
+  ]);
+
+  const orderMap = new Map(
+    (ordersRes.data ?? []).map((o) => [o.id, o.order_number]),
+  );
+  const refundMap = new Map(
+    (refundsRes.data ?? []).map((r) => [r.id, r.refund_number]),
+  );
+
+  let totalAmount = 0;
+  const items: OutOfShiftCashRefundItem[] = rows.map((row) => {
+    const amt = Math.round(Number(row.amount) || 0);
+    totalAmount += amt;
+    const creator = Array.isArray(row.creator) ? row.creator[0] : row.creator;
+    return {
+      id: row.id,
+      amount: amt,
+      reason: row.reason,
+      orderId: row.order_id,
+      orderNumber: row.order_id ? (orderMap.get(row.order_id) ?? null) : null,
+      refundId: row.refund_id,
+      refundNumber: row.refund_id ? (refundMap.get(row.refund_id) ?? null) : null,
+      createdBy: row.created_by,
+      actorName: creator?.full_name?.trim() || "Admin",
+      actorUsername: creator?.username?.trim() || "admin",
+      createdAt: row.created_at,
+    };
+  });
+
+  return {
+    ok: true,
+    message: "Rekap pengeluaran refund tunai di luar shift berhasil dimuat.",
+    data: {
+      totalAmount,
+      count: items.length,
+      items,
+    },
   };
 }

@@ -361,7 +361,8 @@ runTest(1, "Summary 5 metrik kasir akurat dan tidak conflate approved vs selesai
     2,
     "Hanya approved + payoutStatus completed yang dihitung Refund Selesai",
   );
-  assert.equal(summary.midtransPendingCount, 1);
+  assert.equal(summary.cashHandoverPendingCount, 1);
+  assert.equal(summary.midtransPendingCount, 0);
   assert.equal(summary.completedFinancialTotal, 145000);
 });
 
@@ -401,21 +402,23 @@ runTest(2, "Detail timeline statusHistory mengurutkan kejadian pengajuan, bukti,
   assert.match(timeline[3].description, /Menu sudah dikonsumsi habis/);
 });
 
-runTest(3, "Pengajuan disetujui tetapi Midtrans belum selesai dibedakan jelas dari payout completed", () => {
+runTest(3, "Pengajuan disetujui tetapi belum serah terima tunai dibedakan jelas dari payout completed", () => {
   const sample = makeSampleRefunds();
-  const mtProblem = sample[3];
+  const pendingHandover = sample[3];
   const timeline = refundHistory.buildRefundStatusHistory({
     refund: {
-      ...mtProblem,
+      ...pendingHandover,
+      handoverNotes: null,
+      payoutCompletedByName: null,
       allocations: [
         {
           id: "al-1",
           paymentId: "pay-1",
           paymentMethod: "midtrans",
           paymentSource: "qris_midtrans",
-          payoutMethod: "midtrans",
+          payoutMethod: "cash",
           amount: 75000,
-          payoutStatus: "reconciliation_required",
+          payoutStatus: "pending",
           gatewayRefundId: null,
           payoutReference: null,
           payoutCompletedAt: null,
@@ -426,20 +429,19 @@ runTest(3, "Pengajuan disetujui tetapi Midtrans belum selesai dibedakan jelas da
     },
   });
 
-  assert.equal(mtProblem.approvalStatus, "approved");
-  assert.equal(mtProblem.payoutStatus, "reconciliation_required");
+  assert.equal(pendingHandover.approvalStatus, "approved");
   assert.equal(
-    refundHistory.matchesRefundStatusFilter(mtProblem, "approved"),
+    refundHistory.matchesRefundStatusFilter(pendingHandover, "approved"),
     true,
   );
   assert.equal(
-    refundHistory.matchesRefundStatusFilter(mtProblem, "refunded"),
+    refundHistory.matchesRefundStatusFilter(pendingHandover, "refunded"),
     false,
-    "Refund approved yang payout-nya reconciliation_required TIDAK boleh dianggap Dikembalikan selesai",
+    "Refund approved yang uang tunainya belum diserahkan TIDAK boleh dianggap Dikembalikan selesai",
   );
   assert.ok(
-    timeline.some((e) => e.description.includes("rekonsiliasi")),
-    "Timeline harus menampilkan status alokasi pencairan belum selesai",
+    timeline.some((e) => e.title === "Menunggu Penyerahan Tunai"),
+    "Timeline harus menampilkan tahap Menunggu Penyerahan Tunai",
   );
 });
 
@@ -527,9 +529,9 @@ runTest(7, "Kasir tidak dapat menyetujui, menolak, atau melakukan aksi admin ref
   assert.match(actionsSrc, /export async function completeRefundManualFallbackAction[\s\S]{0,250}getAdminActor\(\)/);
   assert.match(actionsSrc, /export async function recordRefundCorrectionAction[\s\S]{0,250}getAdminActor\(\)/);
 
-  // UI-side gate
+  // UI-side gate: keputusan admin tetap admin-only, sedangkan handover tunai terbuka bagi admin & kasir aktif setelah approved
   assert.match(panelSrc, /\{isAdmin && detail\.approvalStatus === "pending_approval"/);
-  assert.match(panelSrc, /\{isAdmin && pendingMidtransAllocs\.length > 0/);
+  assert.match(panelSrc, /\{canConfirmCashHandover \?/);
   assert.match(panelSrc, /\{isAdmin &&\s*detail\.approvalStatus === "approved"/);
 });
 
@@ -593,118 +595,112 @@ runTest(10, "Integrasi tab Kasir, status loading/error/empty, dan Anti-Slop zero
   assert.match(panelSrc, /queueNumber/);
   assert.match(panelSrc, /Riwayat Perubahan Status/);
   assert.match(panelSrc, /Alasan Penolakan Admin/);
-  assert.match(panelSrc, /Dana Belum Selesai/);
+  assert.match(panelSrc, /Menunggu Penyerahan Tunai/);
 
   assert.match(actionsSrc, /orders!inner\([^)]*queue_number[^)]*payment_status/);
   assert.match(actionsSrc, /\.from\("notifications"\)/);
 
   // Anti-Slop R-02: nol em dash pada kode baru/dimodifikasi
+  const requestModalSrc = readUtf8("src/components/pos/refund-request-modal.tsx");
   assert.equal(/\u2014/.test(panelSrc), false, "Dilarang memakai em dash pada refund-management-panel.tsx");
+  assert.equal(/\u2014/.test(requestModalSrc), false, "Dilarang memakai em dash pada refund-request-modal.tsx");
   assert.equal(/\u2014/.test(historySrc), false, "Dilarang memakai em dash pada history.ts");
   assert.equal(/\u2014/.test(typesSrc), false, "Dilarang memakai em dash pada types.ts");
 });
 
-runTest(11, "Catatan Konfirmasi Refund Midtrans (Opsional): metadata, detail, dan riwayat status tanpa bukti cair palsu", () => {
-  const validEmpty = refundValidation.recordMidtransRefundConfirmationNoteSchema.safeParse({
+runTest(11, "Kebijakan Refund Tunai 2-Tahap: skema penyerahan tunai, metadata, dan timeline selesai", () => {
+  const validWithNotes = refundValidation.confirmCashRefundHandoverSchema.safeParse({
     refundId: "11111111-1111-4111-8111-111111111111",
-    note: null,
+    shiftId: "22222222-2222-4222-8222-222222222222",
+    useOutOfShift: false,
+    handoverNotes: "Uang tunai diserahkan langsung kepada pelanggan",
+    idempotencyKey: "handover-test-001",
   });
-  assert.equal(validEmpty.success, true, "Catatan opsional boleh dikosongkan");
+  assert.equal(validWithNotes.success, true);
 
-  const validFilled = refundValidation.recordMidtransRefundConfirmationNoteSchema.safeParse({
+  const validOutOfShift = refundValidation.confirmCashRefundHandoverSchema.safeParse({
     refundId: "11111111-1111-4111-8111-111111111111",
-    note: "Menunggu konfirmasi mutasi settlement Midtrans",
+    shiftId: null,
+    useOutOfShift: true,
+    handoverNotes: null,
   });
-  assert.equal(validFilled.success, true);
+  assert.equal(validOutOfShift.success, true);
 
-  const meta0 = { approval_notes: "Disetujui untuk dicek" };
-  const entry = {
-    id: "note-1",
-    note: "Sudah koordinasi dengan tim keuangan untuk cek dashboard Midtrans",
-    actorId: "99999999-9999-4999-8999-999999999999",
-    actorName: "Admin Utama",
-    recordedAt: "2026-12-01T06:00:00.000Z",
+  const handoverMeta = {
+    approval_notes: "Disetujui untuk tunai",
+    handover_notes: "Serah terima Rp 75.000 di kasir utama",
+    cash_handed_over_by_name: "Kasir Dua",
   };
-  const nextMeta = refundHistory.appendMidtransConfirmationNoteToMetadata(meta0, entry);
-  assert.equal(nextMeta.approval_notes, "Disetujui untuk dicek", "Metadata lama wajib terjaga");
-  assert.equal(nextMeta.gateway_refund_id, undefined, "Tidak boleh membuat gateway_refund_id palsu");
-  assert.equal(nextMeta.confirmed_at, undefined, "Tidak boleh menandai confirmed_at");
+  assert.equal(
+    refundHistory.extractHandoverNotesFromMetadata(handoverMeta),
+    "Serah terima Rp 75.000 di kasir utama",
+  );
+  assert.equal(
+    refundHistory.extractCashHandedOverByNameFromMetadata(handoverMeta),
+    "Kasir Dua",
+  );
 
-  const extracted = refundHistory.extractMidtransConfirmationNotesFromMetadata(nextMeta);
-  assert.equal(extracted.length, 1);
-  assert.equal(extracted[0].note, entry.note);
-
-  const sample = makeSampleRefunds()[3];
-  const withNote = {
-    ...sample,
-    midtransConfirmationNotes: extracted,
+  const completedCash = {
+    ...makeSampleRefunds()[2],
+    refundMethod: "cash",
+    payoutMethod: "cash",
+    payoutStatus: "completed",
+    handoverNotes: "Diserahkan ke pelanggan",
+    payoutCompletedBy: "22222222-2222-4222-8222-222222222222",
+    payoutCompletedByName: "Kasir Dua",
     allocations: [],
     corrections: [],
     evidence: [],
   };
-  const timeline = refundHistory.buildRefundStatusHistory({ refund: withNote });
-  const noteTimelineEntry = timeline.find((t) => t.id === "midtrans-note-note-1");
-  assert.ok(noteTimelineEntry, "Catatan konfirmasi Midtrans harus tampil pada riwayat status");
-  assert.match(noteTimelineEntry.description, /belum menandai pencairan selesai/i);
-  assert.equal(withNote.payoutStatus, "reconciliation_required");
-  assert.equal(withNote.gatewayRefundId, null);
+  const timeline = refundHistory.buildRefundStatusHistory({ refund: completedCash });
+  const doneEntry = timeline.find((t) => t.id === "payout-completed");
+  assert.ok(doneEntry, "Timeline harus mencatat penyerahan uang tunai selesai");
+  assert.equal(doneEntry.title, "Uang Tunai Refund Diserahkan");
+  assert.equal(doneEntry.actorName, "Kasir Dua");
+  assert.match(doneEntry.description, /Diserahkan ke pelanggan/);
   assert.equal(
-    refundHistory.matchesRefundStatusFilter(withNote, "refunded"),
-    false,
-    "Catatan Admin TIDAK boleh membuat refund masuk status Dikembalikan selesai",
-  );
-  assert.equal(
-    refundHistory.matchesRefundSearch(withNote, "dashboard Midtrans"),
+    refundHistory.matchesRefundSearch(completedCash, "Kasir Dua"),
     true,
-    "Pencarian juga menemukan catatan tindak lanjut Midtrans",
+    "Pencarian menemukan petugas penyerah uang tunai",
   );
 });
 
-runTest(12, "UI & Backend Konfirmasi Midtrans dipisahkan dari gateway_refund_id serta mempertahankan Fallback Transfer Manual", () => {
+runTest(12, "UI & Backend menghapus refund gateway Midtrans, Fallback Manual, dan mendukung Penyerahan Tunai", () => {
   const panelSrc = readUtf8("src/components/refunds/refund-management-panel.tsx");
+  const requestModalSrc = readUtf8("src/components/pos/refund-request-modal.tsx");
   const actionsSrc = readUtf8("src/lib/refunds/actions.ts");
   const paymentsActionsSrc = readUtf8("src/lib/payments/actions.ts");
 
-  // UI mengganti Gateway Refund ID menjadi Catatan Konfirmasi Refund (Opsional)
-  assert.match(panelSrc, /Catatan Konfirmasi Refund \(Opsional\)/);
-  assert.match(panelSrc, /Tambahkan catatan terkait proses refund\.\.\./);
-  assert.doesNotMatch(panelSrc, /Gateway Refund ID \/ Reference Key dari Midtrans/);
+  // UI bersih dari istilah Gateway Midtrans / Fallback Transfer Manual
+  assert.doesNotMatch(panelSrc, /Gateway Refund ID/);
+  assert.doesNotMatch(panelSrc, /Konfirmasi Midtrans/);
+  assert.doesNotMatch(panelSrc, /Pending Gateway Midtrans/);
+  assert.doesNotMatch(panelSrc, /Fallback Transfer Manual/);
   assert.doesNotMatch(panelSrc, /confirmMidtransRefundAction/);
+  assert.doesNotMatch(requestModalSrc, /Midtrans Gateway/);
+  assert.doesNotMatch(requestModalSrc, /Transfer Bank Manual/);
 
-  // UI masih menyediakan Konfirmasi Midtrans, Simpan Keputusan, dan Fallback Transfer Manual
-  assert.match(panelSrc, /Konfirmasi Midtrans/);
-  assert.match(panelSrc, /Simpan Keputusan/);
-  assert.match(panelSrc, /Fallback Transfer Manual/);
-  assert.match(panelSrc, /Catatan Konfirmasi Refund Midtrans/);
+  // UI baru menampilkan alur penyerahan tunai
+  assert.match(panelSrc, /Konfirmasi Penyerahan Tunai/);
+  assert.match(panelSrc, /Konfirmasi Uang Sudah Diserahkan/);
+  assert.match(panelSrc, /Di luar shift kasir/);
+  assert.match(requestModalSrc, /Metode Pengembalian Dana: Tunai \(Cash\)/);
 
-  // Backend note action hanya Admin, tidak memanggil confirm_midtrans_refund_atomic dan tidak menulis payout_status = 'completed'
-  const noteFnStart = actionsSrc.indexOf("export async function recordMidtransRefundConfirmationNoteAction");
-  assert.ok(noteFnStart > 0, "recordMidtransRefundConfirmationNoteAction harus tersedia");
-  const noteFnBody = actionsSrc.slice(noteFnStart);
-  assert.match(noteFnBody, /getAdminActor\(\)/);
-  assert.doesNotMatch(noteFnBody, /confirm_midtrans_refund_atomic/);
-  assert.doesNotMatch(noteFnBody, /gateway_refund_id\s*:/);
-  assert.match(noteFnBody, /neq\("payout_status",\s*"completed"\)/);
-  assert.match(noteFnBody, /marks_payout_completed:\s*false/);
-  assert.match(noteFnBody, /gateway_refund_id_generated:\s*false/);
+  // Server action penyerahan tunai dan penonaktifan gateway refund
+  const handoverIdx = actionsSrc.indexOf("export async function confirmCashRefundHandoverAction");
+  assert.ok(handoverIdx > 0, "confirmCashRefundHandoverAction harus tersedia");
+  const handoverBody = actionsSrc.slice(handoverIdx);
+  assert.match(handoverBody, /getCashierActor\(\)/);
+  assert.match(handoverBody, /!isAdmin && input\.useOutOfShift/);
+  assert.match(handoverBody, /confirm_cash_refund_handover_atomic/);
 
-  // Fallback Transfer Manual & confirmMidtransRefundAction gateway tetap utuh
-  const fallbackIdx = actionsSrc.indexOf(
-    "export async function completeRefundManualFallbackAction",
-  );
-  assert.ok(fallbackIdx > 0);
-  assert.match(
-    actionsSrc.slice(fallbackIdx, fallbackIdx + 1200),
-    /complete_refund_manual_fallback_atomic/,
-  );
   const confirmGwIdx = paymentsActionsSrc.indexOf(
     "export async function confirmMidtransRefundAction",
   );
   assert.ok(confirmGwIdx > 0);
-  assert.match(
-    paymentsActionsSrc.slice(confirmGwIdx, confirmGwIdx + 1500),
-    /confirm_midtrans_refund_atomic/,
-  );
+  const confirmGwBody = paymentsActionsSrc.slice(confirmGwIdx, confirmGwIdx + 700);
+  assert.doesNotMatch(confirmGwBody, /confirm_midtrans_refund_atomic/);
+  assert.match(confirmGwBody, /dinonaktifkan/i);
 });
 
 console.log("\n===============================================================================");

@@ -18,9 +18,15 @@
 --        * preparing : kirim notifikasi pembatalan ke dapur & catat waste bila ada.
 --        * ready     : kirim notifikasi ke dapur; JANGAN restock otomatis.
 -- 3. Menambah kolom `payout_completed_by` (petugas penyerah uang tunai) dan RPC
---    `confirm_cash_refund_handover_atomic` yang dapat dijalankan Admin atau Kasir aktif
---    memegang shift valid, dengan pencegahan konfirmasi ganda & idempotency.
--- 4. Tidak mengubah/menghapus riwayat refund historis maupun kolom arsip lama.
+--    `confirm_cash_refund_handover_atomic` yang dapat dijalankan Admin (hanya melalui
+--    shift aktif miliknya sendiri atau metode `out_of_shift`) atau Kasir aktif
+--    (hanya melalui shift aktif miliknya sendiri), dengan pencegahan konfirmasi ganda
+--    dan idempotency.
+-- 4. Menutup total jalur bypass refund lama (`process_order_refund_atomic`,
+--    `complete_refund_manual_fallback_atomic`, `confirm_midtrans_refund_atomic`,
+--    `mark_midtrans_refund_processing_atomic`) serta mengunci koreksi supplemental
+--    (`record_refund_correction_atomic`) ke metode tunai 2 tahap.
+-- 5. Tidak mengubah/menghapus riwayat refund historis maupun kolom arsip lama.
 -- =============================================================================
 
 begin;
@@ -38,6 +44,95 @@ comment on column public.refunds.payout_completed_by is
 create index if not exists refunds_payout_completed_by_idx
   on public.refunds (payout_completed_by)
   where (payout_completed_by is not null);
+
+
+-- -----------------------------------------------------------------------------
+-- 1B. HIGH-01: KECUALIKAN ORDER / ITEM REPLACEMENT DARI KEWAJIBAN SHIFT AKTIF
+--     Saat Admin menyetujui Replacement (tanpa harus membuka shift kasir),
+--     execute_order_replacement_internal menyisipkan orders (order_kind = 'replacement')
+--     dan order_items terkait dengan nominal Rp 0. Serialisasi NEW ke jsonb wajib
+--     dipakai karena fungsi trigger ini terpasang lintas 3 tabel (dining_sessions,
+--     orders, order_items). Pesanan POS biasa & dining_sessions tetap wajib
+--     memiliki shift kasir aktif, dan non-admin tidak dapat memalsukan order replacement.
+-- -----------------------------------------------------------------------------
+create or replace function public.assert_active_cashier_shift_for_order_mutation()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor_id uuid;
+  v_shift_id uuid;
+  v_row_json jsonb;
+  v_is_valid_replacement boolean := false;
+begin
+  v_actor_id := auth.uid();
+
+  -- Lewati bila dijalankan dari service_role internal / webhook / maintenance (auth.uid() IS NULL)
+  if v_actor_id is null then
+    return new;
+  end if;
+
+  v_row_json := pg_catalog.to_jsonb(new);
+
+  if tg_table_name = 'orders'
+     and coalesce(v_row_json ->> 'order_kind', 'standard') = 'replacement'
+     and nullif(v_row_json ->> 'parent_order_id', '') is not null
+     and coalesce((v_row_json ->> 'grand_total')::integer, 0) = 0
+     and coalesce((v_row_json ->> 'paid_total')::integer, 0) = 0 then
+    select exists (
+      select 1
+      from public.refunds r
+      join public.profiles p on p.id = v_actor_id
+      where r.order_id = (v_row_json ->> 'parent_order_id')::uuid
+        and r.resolution_type = 'replacement'
+        and r.approval_status = 'approved'
+        and p.is_active = true
+        and p.role = 'admin'
+    ) into v_is_valid_replacement;
+
+    if v_is_valid_replacement then
+      return new;
+    end if;
+  elsif tg_table_name = 'order_items'
+     and nullif(v_row_json ->> 'order_id', '') is not null then
+    select exists (
+      select 1
+      from public.orders o
+      join public.refunds r on r.order_id = o.parent_order_id
+      join public.profiles p on p.id = v_actor_id
+      where o.id = (v_row_json ->> 'order_id')::uuid
+        and o.order_kind = 'replacement'
+        and o.parent_order_id is not null
+        and r.resolution_type = 'replacement'
+        and r.approval_status = 'approved'
+        and p.is_active = true
+        and p.role = 'admin'
+    ) into v_is_valid_replacement;
+
+    if v_is_valid_replacement then
+      return new;
+    end if;
+  end if;
+
+  select s.id
+  into v_shift_id
+  from public.shifts s
+  where s.cashier_id = v_actor_id
+    and s.status = 'open'
+    and s.closed_at is null
+  limit 1;
+
+  if not found then
+    raise exception 'SHIFT_NOT_OPEN: Shift kasir belum dibuka atau sudah ditutup. Buka shift terlebih dahulu sebelum membuat atau menambah pesanan.';
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke all on function public.assert_active_cashier_shift_for_order_mutation() from public, anon, authenticated, service_role;
 
 
 -- -----------------------------------------------------------------------------
@@ -86,6 +181,10 @@ declare
   v_stock_before numeric(12, 3);
   v_stock_after numeric(12, 3);
 begin
+  if p_shift_id is not null then
+    raise exception 'Parameter p_shift_id tidak digunakan saat persetujuan refund; pilih shift aktif saat konfirmasi penyerahan uang tunai.';
+  end if;
+
   select id, order_id
   into v_pre_refund
   from public.refunds
@@ -234,6 +333,7 @@ begin
       from public.refund_payout_allocations a
       join public.refunds r2 on r2.id = a.refund_id
       where a.payment_id = v_pay_id
+        and a.refund_id <> p_refund_id
         and a.payout_status in ('pending', 'processing', 'completed', 'reconciliation_required')
         and r2.approval_status not in ('rejected', 'cancelled');
 
@@ -241,6 +341,7 @@ begin
         select sum(r2.amount)
         from public.refunds r2
         where r2.payment_id = v_pay_id
+          and r2.id <> p_refund_id
           and r2.status in ('completed', 'pending')
           and r2.approval_status not in ('rejected', 'cancelled')
           and not exists (select 1 from public.refund_payout_allocations ax where ax.refund_id = r2.id)
@@ -249,7 +350,7 @@ begin
       v_payment_remaining := v_pay_rec.amount - v_payment_refunded_so_far;
       if v_alloc_amount > v_payment_remaining then
         raise exception 'Alokasi refund (Rp %) melebihi sisa refundable pada pembayaran % (Rp %).',
-          v_alloc_amount, v_pay_id, v_payment_remaining;
+          v_alloc_amount, v_pay_id, greatest(0, v_payment_remaining);
       end if;
 
       insert into public.refund_payout_allocations (
@@ -286,6 +387,30 @@ begin
       raise exception 'Pembayaran target tidak ditemukan atau sudah tidak berstatus success.';
     end if;
 
+    select coalesce(sum(a.amount), 0)::integer into v_payment_refunded_so_far
+    from public.refund_payout_allocations a
+    join public.refunds r2 on r2.id = a.refund_id
+    where a.payment_id = v_pay_rec.id
+      and a.refund_id <> p_refund_id
+      and a.payout_status in ('pending', 'processing', 'completed', 'reconciliation_required')
+      and r2.approval_status not in ('rejected', 'cancelled');
+
+    v_payment_refunded_so_far := v_payment_refunded_so_far + coalesce((
+      select sum(r2.amount)
+      from public.refunds r2
+      where r2.payment_id = v_pay_rec.id
+        and r2.id <> p_refund_id
+        and r2.status in ('completed', 'pending')
+        and r2.approval_status not in ('rejected', 'cancelled')
+        and not exists (select 1 from public.refund_payout_allocations ax where ax.refund_id = r2.id)
+    ), 0);
+
+    v_payment_remaining := v_pay_rec.amount - v_payment_refunded_so_far;
+    if v_refund.amount > v_payment_remaining then
+      raise exception 'Nominal refund (Rp %) melebihi sisa refundable pada pembayaran % (Rp %).',
+        v_refund.amount, v_pay_rec.id, greatest(0, v_payment_remaining);
+    end if;
+
     insert into public.refund_payout_allocations (
       refund_id,
       order_id,
@@ -319,6 +444,7 @@ begin
         from public.refund_payout_allocations a
         join public.refunds r2 on r2.id = a.refund_id
         where a.payment_id = v_pay_rec.id
+          and a.refund_id <> p_refund_id
           and a.payout_status in ('pending', 'processing', 'completed', 'reconciliation_required')
           and r2.approval_status not in ('rejected', 'cancelled');
 
@@ -326,6 +452,7 @@ begin
           select sum(r2.amount)
           from public.refunds r2
           where r2.payment_id = v_pay_rec.id
+            and r2.id <> p_refund_id
             and r2.status in ('completed', 'pending')
             and r2.approval_status not in ('rejected', 'cancelled')
             and not exists (select 1 from public.refund_payout_allocations ax where ax.refund_id = r2.id)
@@ -654,6 +781,10 @@ declare
   v_inv_act text;
   v_table_name text := null;
   v_approval_result jsonb;
+  v_clean_pref text;
+  v_target_pay record;
+  v_pay_refunded integer := 0;
+  v_pay_remaining integer := 0;
 begin
   v_user_id := auth.uid();
   if v_user_id is null then
@@ -671,6 +802,19 @@ begin
 
   if p_auto_approve = true and v_user_role <> 'admin' then
     raise exception 'Hanya admin yang dapat mengajukan sekaligus menyetujui refund.';
+  end if;
+
+  if p_shift_id is not null then
+    raise exception 'Parameter p_shift_id tidak digunakan saat pengajuan refund; pilih shift aktif saat konfirmasi penyerahan uang tunai.';
+  end if;
+
+  v_clean_pref := pg_catalog.lower(nullif(pg_catalog.btrim(coalesce(p_preferred_payout_method, '')), ''));
+  if v_clean_pref is not null then
+    if p_resolution_type = 'replacement' and v_clean_pref <> 'none' then
+      raise exception 'Pengajuan replacement menu tidak menggunakan metode pencairan dana (%).', v_clean_pref;
+    elsif p_resolution_type <> 'replacement' and v_clean_pref <> 'cash' then
+      raise exception 'Seluruh pengajuan refund uang wajib menggunakan metode tunai (cash), bukan "%".', v_clean_pref;
+    end if;
   end if;
 
   if p_order_id is null then
@@ -811,6 +955,43 @@ begin
   if p_resolution_type = 'full_refund' and v_calc_amount <> (v_breakdown ->> 'available_refundable')::integer then
     raise exception 'Untuk Full Refund, total item/nominal (Rp %) harus mencakup seluruh sisa dana refundable (Rp %).',
       v_calc_amount, (v_breakdown ->> 'available_refundable')::integer;
+  end if;
+
+  -- Validasi kepemilikan & sisa refundable per payment_id pada Split Bill pasca row-lock
+  if p_payment_id is not null then
+    select * into v_target_pay
+    from public.payments
+    where id = p_payment_id
+      and order_id = p_order_id
+    for update;
+
+    if not found or v_target_pay.payment_status <> 'success' then
+      raise exception 'Pembayaran target tidak ditemukan pada transaksi ini atau sudah tidak berstatus success.';
+    end if;
+
+    if p_resolution_type <> 'replacement' then
+      select coalesce(sum(a.amount), 0)::integer into v_pay_refunded
+      from public.refund_payout_allocations a
+      join public.refunds r2 on r2.id = a.refund_id
+      where a.payment_id = p_payment_id
+        and a.payout_status in ('pending', 'processing', 'completed', 'reconciliation_required')
+        and r2.approval_status not in ('rejected', 'cancelled');
+
+      v_pay_refunded := v_pay_refunded + coalesce((
+        select sum(r2.amount)
+        from public.refunds r2
+        where r2.payment_id = p_payment_id
+          and r2.status in ('completed', 'pending')
+          and r2.approval_status not in ('rejected', 'cancelled')
+          and not exists (select 1 from public.refund_payout_allocations ax where ax.refund_id = r2.id)
+      ), 0);
+
+      v_pay_remaining := v_target_pay.amount - v_pay_refunded;
+      if v_calc_amount > v_pay_remaining then
+        raise exception 'Nominal refund (Rp %) melebihi sisa refundable pada pembayaran % (Rp %).',
+          v_calc_amount, p_payment_id, greatest(0, v_pay_remaining);
+      end if;
+    end if;
   end if;
 
   v_refund_number := public.generate_refund_number();
@@ -1051,7 +1232,7 @@ begin
       v_user_id,
       v_user_role,
       p_payout_allocations,
-      p_shift_id,
+      null::uuid,
       'Disetujui langsung saat pengajuan oleh Admin (menunggu penyerahan uang tunai)'
     );
 
@@ -1082,11 +1263,12 @@ grant execute on function public.request_order_refund_atomic(uuid, text, text, t
 -- -----------------------------------------------------------------------------
 -- 4. RPC BARU: confirm_cash_refund_handover_atomic
 --    Menyelesaikan penyerahan uang tunai fisik setelah pengajuan disetujui Admin.
---    - Aktor: Admin aktif ATAU Kasir aktif yang memiliki shift terbuka valid.
---    - Kasir wajib memiliki shift open milik sendiri (tidak boleh out_of_shift).
---    - Admin boleh memilih shift open tertentu atau sumber kas di luar shift
---      (`p_use_out_of_shift = true` / tanpa shift open); tidak pernah mengubah
---      saldo laci shift yang sudah ditutup / tidak aktif.
+--    - Aktor: Admin aktif ATAU Kasir aktif.
+--    - Kasir wajib memiliki shift aktif (`status = 'open'`) milik sendiri; dilarang
+--      memakai shift kasir lain atau `out_of_shift`.
+--    - Admin HANYA boleh menggunakan shift aktif milik sendiri ATAU metode
+--      `out_of_shift` (`p_use_out_of_shift = true`); DILARANG memilih atau
+--      mengurangi saldo shift milik kasir lain.
 --    - Mencatat `cash_movements ('cash_refund')`, `payout_completed_by`,
 --      `payout_completed_at`, catatan opsional, audit_logs, dan notifikasi.
 --    - Idempotent & anti konfirmasi ganda.
@@ -1175,6 +1357,11 @@ begin
     raise exception 'Penyerahan uang tunai ditolak: pengajuan refund belum disetujui Admin (status: %).', v_pre_refund.approval_status;
   end if;
 
+  if v_pre_refund.payout_status in ('processing', 'reconciliation_required') then
+    raise exception 'Penyerahan tunai ditolak: Pengajuan % masih berstatus pencairan gateway (%) dan wajib direkonsiliasi terlebih dahulu sebelum tindakan manual.',
+      v_pre_refund.refund_number, v_pre_refund.payout_status;
+  end if;
+
   if v_pre_refund.payout_status = 'completed' or v_pre_refund.status = 'completed' then
     if v_idem is not null and (v_pre_refund.metadata ->> 'handover_idempotency_key') = v_idem then
       return pg_catalog.jsonb_build_object(
@@ -1193,6 +1380,11 @@ begin
       );
     end if;
     raise exception 'Penyerahan uang tunai untuk refund % sudah dikonfirmasi sebelumnya.', v_pre_refund.refund_number;
+  end if;
+
+  if v_pre_refund.payout_status <> 'pending' then
+    raise exception 'Penyerahan tunai ditolak: Status pencairan refund % (%) tidak valid untuk handover tunai.',
+      v_pre_refund.refund_number, v_pre_refund.payout_status;
   end if;
 
   -- 3. Hierarchical Locking L1 -> L7
@@ -1227,6 +1419,17 @@ begin
     raise exception 'Penyerahan uang tunai ditolak: pengajuan refund berstatus %.', v_refund.approval_status;
   end if;
 
+  if v_refund.payout_status in ('processing', 'reconciliation_required')
+     or exists (
+       select 1
+       from public.refund_payout_allocations a
+       where a.refund_id = p_refund_id
+         and a.payout_status in ('processing', 'reconciliation_required')
+     ) then
+    raise exception 'Penyerahan tunai ditolak: Refund historis % masih memiliki status pencairan gateway (processing/reconciliation_required) yang wajib direkonsiliasi terlebih dahulu.',
+      v_refund.refund_number;
+  end if;
+
   if v_refund.payout_status = 'completed' or v_refund.status = 'completed' then
     if v_idem is not null and (v_refund.metadata ->> 'handover_idempotency_key') = v_idem then
       return pg_catalog.jsonb_build_object(
@@ -1245,6 +1448,11 @@ begin
       );
     end if;
     raise exception 'Penyerahan uang tunai untuk refund % sudah dikonfirmasi sebelumnya.', v_refund.refund_number;
+  end if;
+
+  if v_refund.payout_status <> 'pending' then
+    raise exception 'Penyerahan tunai ditolak: Status pencairan refund % (%) tidak valid untuk handover tunai.',
+      v_refund.refund_number, v_refund.payout_status;
   end if;
 
   if v_order.status in ('cancelled', 'refunded') then
@@ -1300,8 +1508,12 @@ begin
     where id = v_target_shift_id;
 
   else
-    -- Admin: boleh memilih shift aktif, menggunakan shift aktif miliknya, atau out_of_shift saat tidak ada shift kasir aktif
+    -- Admin: HANYA boleh menggunakan shift aktif miliknya sendiri ATAU metode out_of_shift
+    -- (DILARANG keras memilih atau mengurangi saldo shift milik kasir lain).
     if coalesce(p_use_out_of_shift, false) = true then
+      if p_shift_id is not null then
+        raise exception 'Metode out_of_shift tidak dapat digabungkan dengan pemilihan shift_id tertentu.';
+      end if;
       v_target_shift_id := null;
       v_is_out_of_shift := true;
     elsif p_shift_id is not null then
@@ -1314,12 +1526,16 @@ begin
         raise exception 'Shift dengan ID % tidak ditemukan.', p_shift_id;
       end if;
 
+      if v_shift.cashier_id <> v_user_id then
+        raise exception 'Admin tidak diperbolehkan memilih atau mengurangi saldo shift kasir lain. Gunakan shift aktif milik Anda sendiri atau metode out_of_shift.';
+      end if;
+
       if v_shift.status <> 'open' then
-        raise exception 'Shift % sudah ditutup. Tidak boleh mengubah saldo laci yang tidak aktif; pilih shift terbuka atau sumber kas di luar shift.', p_shift_id;
+        raise exception 'Shift % sudah ditutup. Tidak boleh mengubah saldo laci yang tidak aktif; buka shift sendiri atau pilih metode out_of_shift.', p_shift_id;
       end if;
 
       if v_shift.expected_cash < v_handover_amount then
-        raise exception 'Saldo kas shift tidak mencukupi untuk refund tunai (Tersedia: Rp %, Dibutuhkan: Rp %).',
+        raise exception 'Saldo kas shift Admin tidak mencukupi untuk refund tunai (Tersedia: Rp %, Dibutuhkan: Rp %).',
           v_shift.expected_cash, v_handover_amount;
       end if;
 
@@ -1338,24 +1554,23 @@ begin
         and status = 'open'
       for update;
 
-      if found then
-        if v_shift.expected_cash < v_handover_amount then
-          raise exception 'Saldo kas shift Admin tidak mencukupi untuk refund tunai (Tersedia: Rp %, Dibutuhkan: Rp %).',
-            v_shift.expected_cash, v_handover_amount;
-        end if;
-        v_target_shift_id := v_shift.id;
-        v_is_out_of_shift := false;
-        v_balance_before := v_shift.expected_cash;
-        v_balance_after := v_balance_before - v_handover_amount;
-
-        update public.shifts
-        set expected_cash = v_balance_after, updated_at = v_now
-        where id = v_target_shift_id;
-      else
-        -- Tidak ada shift terbuka milik Admin -> pengeluaran kas langsung Admin di luar shift (tidak mengubah saldo shift tertutup mana pun)
-        v_target_shift_id := null;
-        v_is_out_of_shift := true;
+      if not found then
+        raise exception 'Admin tidak memiliki shift aktif sendiri. Pilih metode out_of_shift secara eksplisit untuk mencatat pengeluaran kas di luar shift.';
       end if;
+
+      if v_shift.expected_cash < v_handover_amount then
+        raise exception 'Saldo kas shift Admin tidak mencukupi untuk refund tunai (Tersedia: Rp %, Dibutuhkan: Rp %).',
+          v_shift.expected_cash, v_handover_amount;
+      end if;
+
+      v_target_shift_id := v_shift.id;
+      v_is_out_of_shift := false;
+      v_balance_before := v_shift.expected_cash;
+      v_balance_after := v_balance_before - v_handover_amount;
+
+      update public.shifts
+      set expected_cash = v_balance_after, updated_at = v_now
+      where id = v_target_shift_id;
     end if;
   end if;
 
@@ -1503,6 +1718,14 @@ begin
     updated_at = v_now
   where id = p_refund_id;
 
+  -- Jika refund ini merupakan tindak lanjut koreksi under_refund, tandai tindak lanjut selesai
+  update public.refund_corrections
+  set
+    follow_up_status = 'resolved',
+    updated_at = v_now
+  where supplemental_refund_id = p_refund_id
+    and follow_up_status = 'open';
+
   -- 9. Audit Trail & Notifikasi
   insert into public.audit_logs (
     action,
@@ -1637,9 +1860,10 @@ grant execute on function public.confirm_cash_refund_handover_atomic(uuid, uuid,
 
 
 -- -----------------------------------------------------------------------------
--- 5. NONAKTIFKAN JALUR MIDTRANS BARU PADA LEGACY process_order_refund_atomic
---    (Data historis tetap utuh; panggilan baru via legacy RPC tidak boleh memakai
---    metode 'midtrans' lagi dan wajib mengikuti aturan kas/tunai).
+-- 5. TUTUP TOTAL JALUR REFUND LAMA: process_order_refund_atomic
+--    (Tidak boleh memproses refund baru, membuat status completed, atau memotong
+--    saldo kas secara langsung. Replay read-only untuk baris historis dengan
+--    idempotency_key yang sudah tercatat tetap aman tanpa mutasi apa pun.)
 -- -----------------------------------------------------------------------------
 create or replace function public.process_order_refund_atomic(
   p_order_id uuid,
@@ -1660,29 +1884,7 @@ declare
   v_user_id uuid;
   v_user_role text;
   v_is_active boolean;
-  v_pre_order record;
-  v_order record;
-  v_payment record;
   v_existing_refund record;
-  v_shift record;
-  v_target_shift_id uuid := null;
-  v_balance_before integer := 0;
-  v_balance_after integer := 0;
-  v_is_out_of_shift boolean := false;
-  v_committed_refund_total integer := 0;
-  v_pending_refund_total integer := 0;
-  v_available_refundable integer := 0;
-  v_payment_completed_after integer := 0;
-  v_payment_remaining integer := 0;
-  v_is_full_refund boolean := false;
-  v_new_refunded_total integer;
-  v_new_order_status text;
-  v_new_payment_status text;
-  v_kds_status_after text;
-  v_kitchen_notified_at timestamptz := null;
-  v_refund_id uuid;
-  v_refund_number text;
-  v_now timestamptz := pg_catalog.now();
 begin
   v_user_id := auth.uid();
   if v_user_id is null then
@@ -1697,278 +1899,1101 @@ begin
     raise exception 'Hanya admin aktif yang berhak memproses pengembalian dana (refund).';
   end if;
 
-  if p_order_id is null then
-    raise exception 'ID pesanan wajib diisi.';
-  end if;
+  -- Jaga idempotent replay read-only khusus untuk data historis yang sudah tercatat sebelum R6
+  if p_idempotency_key is not null and pg_catalog.btrim(p_idempotency_key) <> '' then
+    select * into v_existing_refund
+    from public.refunds
+    where idempotency_key = pg_catalog.btrim(p_idempotency_key);
 
-  if p_amount is null or p_amount <= 0 then
-    raise exception 'Nominal refund harus lebih dari Rp 0.';
-  end if;
-
-  if p_reason is null or pg_catalog.char_length(pg_catalog.btrim(p_reason)) < 3 then
-    raise exception 'Alasan refund wajib diisi (minimal 3 karakter).';
-  end if;
-
-  if p_refund_type not in ('full', 'partial') then
-    raise exception 'Tipe refund tidak valid: %.', p_refund_type;
-  end if;
-
-  if p_refund_method = 'midtrans' then
-    raise exception 'Pengembalian dana melalui gateway Midtrans telah dinonaktifkan. Seluruh refund uang wajib dilakukan secara tunai.';
-  end if;
-
-  if p_refund_method not in ('cash', 'transfer', 'manual') then
-    raise exception 'Metode refund tidak valid: %.', p_refund_method;
-  end if;
-
-  if p_idempotency_key is null or pg_catalog.char_length(pg_catalog.btrim(p_idempotency_key)) < 8 then
-    raise exception 'Idempotency key refund wajib diisi (minimal 8 karakter).';
-  end if;
-
-  select * into v_existing_refund
-  from public.refunds
-  where idempotency_key = pg_catalog.btrim(p_idempotency_key);
-
-  if found then
-    if v_existing_refund.order_id <> p_order_id
-       or v_existing_refund.amount <> p_amount
-       or v_existing_refund.refund_type <> p_refund_type
-       or v_existing_refund.refund_method <> p_refund_method
-       or coalesce(v_existing_refund.payment_id, '00000000-0000-0000-0000-000000000000'::uuid)
-           <> coalesce(p_payment_id, '00000000-0000-0000-0000-000000000000'::uuid)
-       or v_existing_refund.reason <> pg_catalog.btrim(p_reason) then
-      raise exception 'Konflik idempotensi: Kunci "%" sudah dipakai untuk parameter refund yang berbeda.', pg_catalog.btrim(p_idempotency_key);
-    end if;
-
-    return pg_catalog.jsonb_build_object(
-      'refund_id', v_existing_refund.id,
-      'refund_number', v_existing_refund.refund_number,
-      'order_id', v_existing_refund.order_id,
-      'amount', v_existing_refund.amount,
-      'refund_type', v_existing_refund.refund_type,
-      'refund_method', v_existing_refund.refund_method,
-      'status', v_existing_refund.status,
-      'shift_id', v_existing_refund.shift_id,
-      'is_duplicate', true
-    );
-  end if;
-
-  select id, order_number, order_type, order_kind, table_id, dining_session_id
-  into v_pre_order
-  from public.orders
-  where id = p_order_id;
-
-  if not found then
-    raise exception 'Pesanan tidak ditemukan.';
-  end if;
-
-  if v_pre_order.order_type = 'dine_in' and coalesce(v_pre_order.order_kind, 'standard') = 'standard' then
-    if v_pre_order.table_id is not null then
-      perform 1 from public.dining_tables where id = v_pre_order.table_id for update;
-    end if;
-    if v_pre_order.dining_session_id is not null then
-      perform 1 from public.dining_sessions where id = v_pre_order.dining_session_id for update;
-    end if;
-  end if;
-
-  select * into v_order from public.orders where id = p_order_id for update;
-  perform 1 from public.order_allocations where order_id = p_order_id order by id asc for update;
-  perform 1 from public.midtrans_transactions where order_id = p_order_id order by id asc for update;
-  perform 1 from public.payments where order_id = p_order_id order by id asc for update;
-  perform 1 from public.refunds where order_id = p_order_id order by id asc for update;
-
-  if coalesce(v_order.order_kind, 'standard') <> 'standard' then
-    raise exception 'Pesanan pengganti (replacement) tidak dapat direfund kembali.';
-  end if;
-
-  if v_order.status = 'cancelled' then
-    raise exception 'Pesanan #% sudah dibatalkan dan tidak dapat direfund.', v_order.order_number;
-  end if;
-
-  if v_order.status = 'refunded' then
-    raise exception 'Pesanan #% sudah direfund penuh sebelumnya.', v_order.order_number;
-  end if;
-
-  if v_order.paid_total <= 0 then
-    raise exception 'Pesanan #% belum memiliki pembayaran yang berhasil.', v_order.order_number;
-  end if;
-
-  v_committed_refund_total := coalesce(v_order.refunded_total, 0);
-  v_pending_refund_total := public.get_order_pending_refund_amount_internal(p_order_id);
-  v_available_refundable := v_order.paid_total - (v_committed_refund_total + v_pending_refund_total);
-
-  if p_amount > v_available_refundable then
-    raise exception 'Nominal refund (Rp %) melebihi sisa dana yang dapat dikembalikan (Rp %).',
-      p_amount, greatest(0, v_available_refundable);
-  end if;
-
-  if p_payment_id is not null then
-    select * into v_payment from public.payments where id = p_payment_id and order_id = p_order_id;
-    if not found or v_payment.payment_status <> 'success' then
-      raise exception 'Baris pembayaran target tidak ditemukan atau tidak aktif.';
-    end if;
-
-    v_payment_completed_after := coalesce((
-      select sum(a.amount)::integer
-      from public.refund_payout_allocations a
-      join public.refunds r2 on r2.id = a.refund_id
-      where a.payment_id = p_payment_id
-        and a.payout_status in ('pending', 'processing', 'completed', 'reconciliation_required')
-        and r2.approval_status not in ('rejected', 'cancelled')
-    ), 0) + coalesce((
-      select sum(r2.amount)::integer
-      from public.refunds r2
-      where r2.payment_id = p_payment_id
-        and r2.status in ('completed', 'pending')
-        and r2.approval_status not in ('rejected', 'cancelled')
-        and not exists (select 1 from public.refund_payout_allocations ax where ax.refund_id = r2.id)
-    ), 0);
-
-    v_payment_remaining := v_payment.amount - v_payment_completed_after;
-    if p_amount > v_payment_remaining then
-      raise exception 'Nominal refund melebihi sisa refundable baris pembayaran ini (Rp %).', greatest(0, v_payment_remaining);
-    end if;
-  end if;
-
-  v_is_full_refund := (p_amount = v_available_refundable and v_pending_refund_total = 0);
-
-  if p_refund_type = 'full' and not v_is_full_refund then
-    raise exception 'Tipe refund full dipilih tetapi nominal tidak mencakup seluruh sisa dana.';
-  end if;
-
-  if p_refund_type = 'partial' and v_is_full_refund then
-    raise exception 'Nominal mencakup seluruh sisa dana; gunakan tipe refund full.';
-  end if;
-
-  if v_is_full_refund then
-    v_new_order_status := 'refunded';
-    v_new_payment_status := 'refunded';
-    if v_order.kds_status in ('queued', 'preparing', 'ready') then
-      v_kds_status_after := case
-      when v_order.kds_status in ('queued', 'preparing', 'ready') then null
-      else v_order.kds_status
-    end;
-      v_kitchen_notified_at := v_now;
-    else
-      v_kds_status_after := null;
-    end if;
-
-    update public.payments set payment_status = 'refunded', updated_at = v_now
-    where order_id = p_order_id and payment_status = 'success';
-  else
-    v_new_order_status := v_order.status;
-    v_new_payment_status := 'partially_refunded';
-    v_kds_status_after := v_order.kds_status;
-  end if;
-
-  v_refund_number := public.generate_refund_number();
-
-  if p_refund_method = 'cash' then
-    if p_shift_id is not null then
-      select id, expected_cash, status into v_shift from public.shifts where id = p_shift_id for update;
-      if not found or v_shift.status <> 'open' then
-        raise exception 'Shift kasir yang dipilih tidak ditemukan atau sudah ditutup.';
+    if found then
+      if v_existing_refund.order_id <> p_order_id
+         or v_existing_refund.amount <> p_amount
+         or v_existing_refund.refund_type <> p_refund_type
+         or v_existing_refund.refund_method <> p_refund_method
+         or coalesce(v_existing_refund.payment_id, '00000000-0000-0000-0000-000000000000'::uuid)
+             <> coalesce(p_payment_id, '00000000-0000-0000-0000-000000000000'::uuid)
+         or v_existing_refund.reason <> pg_catalog.btrim(coalesce(p_reason, '')) then
+        raise exception 'Konflik idempotensi: Kunci "%" sudah dipakai untuk parameter refund yang berbeda.', pg_catalog.btrim(p_idempotency_key);
       end if;
-      if v_shift.expected_cash < p_amount then
-        raise exception 'Saldo kas shift tidak mencukupi untuk refund tunai (Tersedia: Rp %, Diminta: Rp %).',
-          v_shift.expected_cash, p_amount;
-      end if;
-      v_target_shift_id := v_shift.id;
-      v_balance_before := v_shift.expected_cash;
-      v_balance_after := v_balance_before - p_amount;
-      update public.shifts set expected_cash = v_balance_after, updated_at = v_now where id = v_target_shift_id;
-    else
-      v_is_out_of_shift := true;
+
+      return pg_catalog.jsonb_build_object(
+        'refund_id', v_existing_refund.id,
+        'refund_number', v_existing_refund.refund_number,
+        'order_id', v_existing_refund.order_id,
+        'amount', v_existing_refund.amount,
+        'refund_type', v_existing_refund.refund_type,
+        'refund_method', v_existing_refund.refund_method,
+        'status', v_existing_refund.status,
+        'shift_id', v_existing_refund.shift_id,
+        'is_duplicate', true
+      );
     end if;
   end if;
 
-  v_new_refunded_total := v_committed_refund_total + p_amount;
-
-  insert into public.refunds (
-    order_id, payment_id, refund_number, refund_type, resolution_type, refund_method, payout_method,
-    amount, reason, status, approval_status, payout_status,
-    requested_by, approved_by, approved_at, reviewed_by, reviewed_at,
-    payout_completed_at, payout_completed_by, shift_id, kitchen_notified_at, idempotency_key, metadata
-  ) values (
-    p_order_id, p_payment_id, v_refund_number, p_refund_type,
-    case when p_refund_type = 'full' then 'full_refund' else 'partial_refund' end,
-    p_refund_method, p_refund_method, p_amount, pg_catalog.btrim(p_reason), 'completed', 'approved', 'completed',
-    v_user_id, v_user_id, v_now, v_user_id, v_now,
-    v_now, v_user_id, v_target_shift_id, v_kitchen_notified_at, pg_catalog.btrim(p_idempotency_key),
-    pg_catalog.jsonb_build_object(
-      'is_full_refund', v_is_full_refund,
-      'is_out_of_shift', v_is_out_of_shift,
-      'via_legacy_rpc', true
-    )
-  ) returning id into v_refund_id;
-
-  if p_refund_method = 'cash' then
-    insert into public.cash_movements (
-      shift_id, movement_type, amount, balance_before, balance_after,
-      reason, order_id, payment_id, refund_id, created_by
-    ) values (
-      v_target_shift_id, 'cash_refund', p_amount, v_balance_before, v_balance_after,
-      case
-        when v_target_shift_id is not null then 'Refund tunai pesanan ' || v_order.order_number || ': ' || pg_catalog.btrim(p_reason)
-        else 'Refund tunai di luar shift (Admin out_of_shift): ' || pg_catalog.btrim(p_reason)
-      end,
-      p_order_id, p_payment_id, v_refund_id, v_user_id
-    );
-  end if;
-
-  update public.orders
-  set
-    refunded_total = v_new_refunded_total,
-    status = v_new_order_status,
-    payment_status = v_new_payment_status,
-    kds_status = v_kds_status_after,
-    cancelled_by = case when v_is_full_refund then v_user_id else cancelled_by end,
-    cancelled_at = case when v_is_full_refund then v_now else cancelled_at end,
-    cancel_reason = case when v_is_full_refund then pg_catalog.btrim(p_reason) else cancel_reason end,
-    updated_at = v_now
-  where id = p_order_id;
-
-  if v_order.order_type = 'dine_in' and v_order.table_id is not null and v_order.dining_session_id is not null then
-    perform public.sync_dining_table_status_internal(v_order.table_id, v_order.dining_session_id, v_user_id);
-  end if;
-
-  insert into public.audit_logs (action, user_id, entity, entity_id, details)
-  values (
-    'order.refunded',
-    v_user_id,
-    'order',
-    p_order_id::text,
-    pg_catalog.jsonb_build_object(
-      'refund_id', v_refund_id,
-      'refund_number', v_refund_number,
-      'refund_method', p_refund_method,
-      'amount', p_amount,
-      'shift_id', v_target_shift_id,
-      'is_out_of_shift', v_is_out_of_shift,
-      'via_legacy_rpc', true
-    )
-  );
-
-  return pg_catalog.jsonb_build_object(
-    'refund_id', v_refund_id,
-    'refund_number', v_refund_number,
-    'order_id', p_order_id,
-    'order_number', v_order.order_number,
-    'payment_id', p_payment_id,
-    'amount', p_amount,
-    'refund_type', p_refund_type,
-    'refund_method', p_refund_method,
-    'status', 'completed',
-    'new_order_status', v_new_order_status,
-    'new_payment_status', v_new_payment_status,
-    'refunded_total', v_new_refunded_total,
-    'shift_id', v_target_shift_id,
-    'is_duplicate', false
-  );
+  raise exception 'Jalur process_order_refund_atomic telah dinonaktifkan. Seluruh refund baru wajib melalui alur Pengajuan (request_order_refund_atomic) -> Persetujuan Admin (approve_order_refund_atomic) -> Konfirmasi Penyerahan Tunai (confirm_cash_refund_handover_atomic).';
 end;
 $$;
 
 revoke all on function public.process_order_refund_atomic(uuid, integer, text, text, text, uuid, text, uuid) from public, anon;
 grant execute on function public.process_order_refund_atomic(uuid, integer, text, text, text, uuid, text, uuid) to authenticated, service_role;
+
+
+-- -----------------------------------------------------------------------------
+-- 6. TUTUP JALUR BYPASS R5 LAINNYA:
+--    - complete_refund_manual_fallback_atomic
+--    - confirm_midtrans_refund_atomic
+--    - mark_midtrans_refund_processing_atomic
+--    - record_refund_correction_atomic (kunci supplemental ke tunai 2 tahap)
+-- -----------------------------------------------------------------------------
+create or replace function public.complete_refund_manual_fallback_atomic(
+  p_refund_id uuid,
+  p_allocation_id uuid default null,
+  p_payout_reference text default null,
+  p_reason text default null,
+  p_idempotency_key text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_id uuid;
+  v_user_role text;
+  v_is_active boolean;
+begin
+  v_user_id := auth.uid();
+  if v_user_id is null then
+    raise exception 'Sesi pengguna tidak valid.';
+  end if;
+
+  select role, is_active into v_user_role, v_is_active
+  from public.profiles where id = v_user_id;
+
+  if not found or v_is_active is distinct from true or coalesce(v_user_role, '') <> 'admin' then
+    raise exception 'Hanya admin aktif yang berhak mengakses fungsi ini.';
+  end if;
+
+  raise exception 'Jalur Fallback Transfer Bank Manual (complete_refund_manual_fallback_atomic) telah dinonaktifkan. Seluruh refund uang wajib melalui konfirmasi penyerahan uang tunai (confirm_cash_refund_handover_atomic).';
+end;
+$$;
+
+revoke all on function public.complete_refund_manual_fallback_atomic(uuid, uuid, text, text, text) from public, anon;
+grant execute on function public.complete_refund_manual_fallback_atomic(uuid, uuid, text, text, text) to authenticated, service_role;
+
+
+create or replace function public.confirm_midtrans_refund_atomic(
+  p_refund_id uuid,
+  p_gateway_refund_id text,
+  p_expected_amount integer default null,
+  p_gateway_payload jsonb default '{}'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  raise exception 'Pengembalian dana via gateway Midtrans (confirm_midtrans_refund_atomic) telah dinonaktifkan. Seluruh refund uang wajib diselesaikan secara tunai.';
+end;
+$$;
+
+revoke all on function public.confirm_midtrans_refund_atomic(uuid, text, integer, jsonb) from public, anon, authenticated;
+grant execute on function public.confirm_midtrans_refund_atomic(uuid, text, integer, jsonb) to service_role;
+
+
+create or replace function public.mark_midtrans_refund_processing_atomic(
+  p_refund_id uuid,
+  p_allocation_id uuid default null,
+  p_payout_status text default 'processing',
+  p_gateway_refund_id text default null,
+  p_gateway_payload jsonb default '{}'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  raise exception 'Pembaruan status proses refund Midtrans (mark_midtrans_refund_processing_atomic) telah dinonaktifkan sesuai kebijakan Refund Tunai.';
+end;
+$$;
+
+revoke all on function public.mark_midtrans_refund_processing_atomic(uuid, uuid, text, text, jsonb) from public, anon, authenticated;
+grant execute on function public.mark_midtrans_refund_processing_atomic(uuid, uuid, text, text, jsonb) to service_role;
+
+
+create or replace function public.record_refund_correction_atomic(
+  p_refund_id uuid,
+  p_expected_amount integer,
+  p_actual_amount integer,
+  p_reason text,
+  p_create_supplemental_refund boolean default false,
+  p_supplemental_method text default 'cash',
+  p_shift_id uuid default null,
+  p_follow_up_notes text default null,
+  p_idempotency_key text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_id uuid;
+  v_user_role text;
+  v_is_active boolean;
+  v_existing record;
+  v_refund record;
+  v_order record;
+  v_diff integer;
+  v_type text;
+  v_shortfall integer;
+  v_available integer;
+  v_pending_total integer;
+  v_supp_id uuid := null;
+  v_supp_number text := null;
+  v_corr_id uuid;
+  v_supp_res jsonb;
+begin
+  v_user_id := auth.uid();
+  if v_user_id is null then
+    raise exception 'Sesi pengguna tidak valid.';
+  end if;
+
+  select role, is_active into v_user_role, v_is_active from public.profiles where id = v_user_id;
+  if not found or v_is_active is distinct from true or coalesce(v_user_role, '') <> 'admin' then
+    raise exception 'Hanya admin aktif yang berhak mencatat koreksi refund.';
+  end if;
+
+  if p_refund_id is null or p_expected_amount is null or p_actual_amount is null then
+    raise exception 'Parameter koreksi refund tidak lengkap.';
+  end if;
+
+  if p_expected_amount < 0 or p_actual_amount < 0 or p_expected_amount = p_actual_amount then
+    raise exception 'Nominal seharusnya dan nominal aktual harus valid serta memiliki selisih.';
+  end if;
+
+  if p_reason is null or pg_catalog.char_length(pg_catalog.btrim(p_reason)) < 3 then
+    raise exception 'Alasan koreksi wajib diisi minimal 3 karakter.';
+  end if;
+
+  if p_idempotency_key is null or pg_catalog.char_length(pg_catalog.btrim(p_idempotency_key)) < 8 then
+    raise exception 'Kunci idempotensi koreksi wajib diisi (minimal 8 karakter).';
+  end if;
+
+  if p_shift_id is not null then
+    raise exception 'Parameter p_shift_id tidak digunakan saat mencatat koreksi refund; penyerahan tambahan wajib melalui confirm_cash_refund_handover_atomic.';
+  end if;
+
+  select * into v_existing from public.refund_corrections where idempotency_key = pg_catalog.btrim(p_idempotency_key);
+  if found then
+    if v_existing.refund_id <> p_refund_id
+       or v_existing.expected_amount <> p_expected_amount
+       or v_existing.actual_amount <> p_actual_amount
+       or v_existing.reason <> pg_catalog.btrim(p_reason) then
+      raise exception 'Konflik idempotensi koreksi: Kunci "%" telah dipakai untuk parameter koreksi yang berbeda.', pg_catalog.btrim(p_idempotency_key);
+    end if;
+
+    return pg_catalog.jsonb_build_object(
+      'correction_id', v_existing.id,
+      'correction_type', v_existing.correction_type,
+      'difference_amount', v_existing.difference_amount,
+      'supplemental_refund_id', v_existing.supplemental_refund_id,
+      'is_duplicate', true
+    );
+  end if;
+
+  select * into v_refund from public.refunds where id = p_refund_id;
+  if not found then
+    raise exception 'Data refund tidak ditemukan.';
+  end if;
+
+  if v_refund.approval_status <> 'approved' or v_refund.payout_status <> 'completed' then
+    raise exception 'Koreksi hanya dapat dibuat untuk refund yang telah disetujui dan selesai diserahkan.';
+  end if;
+
+  select * into v_order from public.orders where id = v_refund.order_id for update;
+  perform 1 from public.payments where order_id = v_order.id order by id asc for update;
+  select * into v_refund from public.refunds where id = p_refund_id for update;
+
+  select * into v_existing from public.refund_corrections where idempotency_key = pg_catalog.btrim(p_idempotency_key);
+  if found then
+    if v_existing.refund_id <> p_refund_id
+       or v_existing.expected_amount <> p_expected_amount
+       or v_existing.actual_amount <> p_actual_amount
+       or v_existing.reason <> pg_catalog.btrim(p_reason) then
+      raise exception 'Konflik idempotensi koreksi: Kunci "%" telah dipakai untuk parameter koreksi yang berbeda.', pg_catalog.btrim(p_idempotency_key);
+    end if;
+
+    return pg_catalog.jsonb_build_object(
+      'correction_id', v_existing.id,
+      'correction_type', v_existing.correction_type,
+      'difference_amount', v_existing.difference_amount,
+      'supplemental_refund_id', v_existing.supplemental_refund_id,
+      'is_duplicate', true
+    );
+  end if;
+
+  v_diff := p_actual_amount - p_expected_amount;
+  v_type := case when v_diff < 0 then 'under_refund' else 'over_refund' end;
+
+  if v_type = 'under_refund' and p_create_supplemental_refund = true then
+    if coalesce(p_supplemental_method, 'cash') <> 'cash' then
+      raise exception 'Seluruh refund tambahan wajib menggunakan metode tunai (cash).';
+    end if;
+
+    v_shortfall := pg_catalog.abs(v_diff);
+    v_pending_total := public.get_order_pending_refund_amount_internal(v_order.id);
+    v_available := coalesce(v_order.paid_total, 0) - (coalesce(v_order.refunded_total, 0) + v_pending_total);
+
+    if v_shortfall > v_available then
+      raise exception 'Kekurangan pengembalian (Rp %) melebihi sisa batas refundable pesanan (Rp %).', v_shortfall, v_available;
+    end if;
+
+    v_supp_number := public.generate_refund_number();
+
+    insert into public.refunds (
+      order_id,
+      parent_refund_id,
+      refund_number,
+      refund_type,
+      resolution_type,
+      refund_method,
+      payout_method,
+      amount,
+      reason,
+      reason_category,
+      chronology,
+      receipt_verified,
+      status,
+      approval_status,
+      payout_status,
+      requested_by,
+      idempotency_key,
+      metadata
+    ) values (
+      v_order.id,
+      p_refund_id,
+      v_supp_number,
+      case when v_shortfall = v_available and v_pending_total = 0 then 'full' else 'partial' end,
+      case when v_shortfall = v_available and v_pending_total = 0 then 'full_refund' else 'partial_refund' end,
+      'cash',
+      'cash',
+      v_shortfall,
+      'Refund tambahan (koreksi under_refund ' || v_refund.refund_number || '): ' || pg_catalog.btrim(p_reason),
+      v_refund.reason_category,
+      'Koreksi kekurangan refund oleh Admin: ' || pg_catalog.btrim(p_reason),
+      true,
+      'pending',
+      'pending_approval',
+      'not_required',
+      v_user_id,
+      pg_catalog.btrim(p_idempotency_key) || '_supp',
+      pg_catalog.jsonb_build_object('correction_parent_refund_id', p_refund_id)
+    )
+    returning id into v_supp_id;
+
+    -- Tetapkan approved + payout_status = 'pending' tanpa memotong kas/shift saat koreksi;
+    -- penyerahan tunai wajib dikonfirmasi terpisah lewat confirm_cash_refund_handover_atomic.
+    v_supp_res := public.execute_refund_approval_internal(
+      v_supp_id,
+      v_user_id,
+      v_user_role,
+      null,
+      null::uuid,
+      'Refund tunai tambahan dari koreksi under_refund (menunggu penyerahan tunai)'
+    );
+  end if;
+
+  insert into public.refund_corrections (
+    refund_id,
+    expected_amount,
+    actual_amount,
+    difference_amount,
+    correction_type,
+    supplemental_refund_id,
+    follow_up_status,
+    follow_up_notes,
+    reason,
+    idempotency_key,
+    created_by
+  ) values (
+    p_refund_id,
+    p_expected_amount,
+    p_actual_amount,
+    v_diff,
+    v_type,
+    v_supp_id,
+    'open',
+    nullif(pg_catalog.btrim(coalesce(p_follow_up_notes, '')), ''),
+    pg_catalog.btrim(p_reason),
+    pg_catalog.btrim(p_idempotency_key),
+    v_user_id
+  )
+  returning id into v_corr_id;
+
+  insert into public.audit_logs (
+    action,
+    user_id,
+    entity,
+    entity_id,
+    details
+  ) values (
+    'order.refund_corrected',
+    v_user_id,
+    'refund_correction',
+    v_corr_id::text,
+    pg_catalog.jsonb_build_object(
+      'correction_id', v_corr_id,
+      'refund_id', p_refund_id,
+      'refund_number', v_refund.refund_number,
+      'order_id', v_order.id,
+      'correction_type', v_type,
+      'expected_amount', p_expected_amount,
+      'actual_amount', p_actual_amount,
+      'difference_amount', v_diff,
+      'supplemental_refund_id', v_supp_id,
+      'reason', pg_catalog.btrim(p_reason)
+    )
+  );
+
+  return pg_catalog.jsonb_build_object(
+    'correction_id', v_corr_id,
+    'refund_id', p_refund_id,
+    'correction_type', v_type,
+    'expected_amount', p_expected_amount,
+    'actual_amount', p_actual_amount,
+    'difference_amount', v_diff,
+    'supplemental_refund_id', v_supp_id,
+    'supplemental_refund_number', v_supp_number,
+    'is_duplicate', false
+  );
+end;
+$$;
+
+revoke all on function public.record_refund_correction_atomic(uuid, integer, integer, text, boolean, text, uuid, text, text) from public, anon;
+grant execute on function public.record_refund_correction_atomic(uuid, integer, integer, text, boolean, text, uuid, text, text) to authenticated, service_role;
+
+
+-- -----------------------------------------------------------------------------
+-- 7. HIGH-02: LARANG PEMBATALAN SETELAH APPROVAL ADMIN (KEPUTUSAN FINAL)
+--    Hanya pengajuan berstatus 'pending_approval' yang dapat dibatalkan:
+--    - Kasir hanya dapat membatalkan pengajuan miliknya sendiri.
+--    - Admin tidak dapat membatalkan pengajuan yang sudah 'approved'.
+--    - Tidak membalik stok atau menghapus kds_item_cancellations.
+-- -----------------------------------------------------------------------------
+create or replace function public.cancel_order_refund_atomic(
+  p_refund_id uuid,
+  p_cancellation_reason text,
+  p_idempotency_key text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_id uuid;
+  v_user_role text;
+  v_is_active boolean;
+  v_pre_refund record;
+  v_refund record;
+  v_order record;
+  v_now timestamptz := pg_catalog.now();
+begin
+  v_user_id := auth.uid();
+  if v_user_id is null then
+    raise exception 'Sesi pengguna tidak valid.';
+  end if;
+
+  select role, is_active into v_user_role, v_is_active
+  from public.profiles
+  where id = v_user_id;
+
+  if not found or v_is_active is distinct from true or coalesce(v_user_role, '') not in ('admin', 'kasir') then
+    raise exception 'Hanya admin atau kasir aktif yang dapat membatalkan pengajuan refund.';
+  end if;
+
+  if p_refund_id is null then
+    raise exception 'ID pengajuan refund wajib diisi.';
+  end if;
+
+  if p_cancellation_reason is null or pg_catalog.char_length(pg_catalog.btrim(p_cancellation_reason)) < 3 then
+    raise exception 'Alasan pembatalan wajib diisi minimal 3 karakter.';
+  end if;
+
+  select * into v_pre_refund from public.refunds where id = p_refund_id;
+  if not found then
+    raise exception 'Data pengajuan refund tidak ditemukan.';
+  end if;
+
+  -- Lock kanonikal L3 -> L7
+  select id, order_number into v_order from public.orders where id = v_pre_refund.order_id for update;
+
+  select * into v_refund
+  from public.refunds
+  where id = p_refund_id
+  for update;
+
+  if v_refund.approval_status = 'cancelled' then
+    return pg_catalog.jsonb_build_object(
+      'refund_id', v_refund.id,
+      'refund_number', v_refund.refund_number,
+      'approval_status', 'cancelled',
+      'status', 'cancelled',
+      'is_duplicate', true
+    );
+  end if;
+
+  if v_refund.payout_status = 'completed' or v_refund.status = 'completed' then
+    raise exception 'Refund yang sudah selesai dikembalikan tidak dapat dibatalkan atau dihapus.';
+  end if;
+
+  if v_refund.approval_status = 'approved' then
+    raise exception 'Pembatalan ditolak: Persetujuan Admin bersifat final dan pengajuan % berstatus approved (pencairan: %). Gunakan mekanisme Koreksi Nominal setelah penyerahan tunai selesai bila diperlukan.',
+      v_refund.refund_number, v_refund.payout_status;
+  end if;
+
+  if v_refund.approval_status <> 'pending_approval' then
+    raise exception 'Pengajuan berstatus % tidak dapat dibatalkan.', v_refund.approval_status;
+  end if;
+
+  if v_user_role = 'kasir' and v_refund.requested_by <> v_user_id then
+    raise exception 'Kasir hanya dapat membatalkan pengajuan refund miliknya sendiri.';
+  end if;
+
+  update public.refunds
+  set
+    approval_status = 'cancelled',
+    payout_status = 'not_required',
+    status = 'cancelled',
+    cancellation_reason = pg_catalog.btrim(p_cancellation_reason),
+    cancelled_by = v_user_id,
+    cancelled_at = v_now,
+    updated_at = v_now
+  where id = p_refund_id;
+
+  if v_refund.resolution_type = 'replacement' then
+    update public.order_replacements
+    set status = 'cancelled', updated_at = v_now
+    where refund_id = p_refund_id
+      and status = 'pending_approval';
+  end if;
+
+  if v_refund.requested_by <> v_user_id then
+    perform public.notify_user_internal(
+      v_refund.requested_by,
+      'refund_cancelled',
+      'Pengajuan Refund Dibatalkan Admin',
+      pg_catalog.format('Pengajuan %s (#%s) dibatalkan. Alasan: %s', v_refund.refund_number, coalesce(v_order.order_number, '-'), pg_catalog.btrim(p_cancellation_reason)),
+      'refund',
+      p_refund_id::text,
+      pg_catalog.jsonb_build_object('cancellation_reason', pg_catalog.btrim(p_cancellation_reason))
+    );
+  end if;
+
+  insert into public.audit_logs (
+    action,
+    user_id,
+    entity,
+    entity_id,
+    details
+  ) values (
+    'order.refund_cancelled',
+    v_user_id,
+    'refund',
+    p_refund_id::text,
+    pg_catalog.jsonb_build_object(
+      'refund_id', p_refund_id,
+      'refund_number', v_refund.refund_number,
+      'previous_approval_status', v_refund.approval_status,
+      'cancellation_reason', pg_catalog.btrim(p_cancellation_reason),
+      'cancelled_by_role', v_user_role
+    )
+  );
+
+  return pg_catalog.jsonb_build_object(
+    'refund_id', p_refund_id,
+    'refund_number', v_refund.refund_number,
+    'approval_status', 'cancelled',
+    'status', 'cancelled',
+    'is_duplicate', false
+  );
+end;
+$$;
+
+revoke all on function public.cancel_order_refund_atomic(uuid, text, text) from public, anon;
+grant execute on function public.cancel_order_refund_atomic(uuid, text, text) to authenticated, service_role;
+
+
+-- -----------------------------------------------------------------------------
+-- 8. MEDIUM-02: PENUTUPAN SESI MEJA & STATUS SESI PADA FULL REFUND
+--    - Menahan penutupan sesi bila ada refund moneter approved yang menunggu
+--      penyerahan uang tunai (atau status rekonsiliasi historis).
+--    - Mengizinkan penutupan bila refund masih pending_approval, replacement,
+--      atau sudah completed diserahkan.
+--    - Menjaga sync_dining_table_status_internal menandai sesi sebagai 'closed'
+--      (bukan 'cancelled') bila sesi pernah memiliki transaksi lunas/refunded.
+-- -----------------------------------------------------------------------------
+create or replace function public.sync_dining_table_status_internal(
+  p_table_id uuid,
+  p_session_id uuid,
+  p_actor_id uuid
+)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_table record;
+  v_session record;
+
+  v_unpaid_count integer := 0;
+  v_paid_count integer := 0;
+  v_settled_history_count integer := 0;
+
+  v_target_status text;
+  v_closed_session_status text;
+begin
+  if p_table_id is null
+     or p_session_id is null then
+    return null;
+  end if;
+
+  -- Lock 1: dining_tables
+  select *
+  into v_table
+  from public.dining_tables
+  where id = p_table_id
+  for update;
+
+  if not found or not v_table.is_active then
+    return null;
+  end if;
+
+  -- Lock 2: dining_sessions
+  select *
+  into v_session
+  from public.dining_sessions
+  where id = p_session_id
+  for update;
+
+  if not found
+     or v_session.status <> 'open'
+     or v_session.table_id <> p_table_id then
+    return null;
+  end if;
+
+  -- Pesanan yang belum lunas
+  select count(*)
+  into v_unpaid_count
+  from public.orders
+  where dining_session_id = p_session_id
+    and coalesce(order_kind, 'standard') = 'standard'
+    and status in (
+      'awaiting_payment',
+      'partially_paid'
+    );
+
+  -- Pesanan yang masih aktif / sudah lunas / selesai
+  select count(*)
+  into v_paid_count
+  from public.orders
+  where dining_session_id = p_session_id
+    and coalesce(order_kind, 'standard') = 'standard'
+    and status in (
+      'paid',
+      'completed'
+    );
+
+  if v_unpaid_count > 0 then
+
+    v_target_status := 'awaiting_payment';
+
+  elsif v_paid_count > 0 then
+
+    v_target_status := 'occupied';
+
+  else
+
+    -- Cek apakah sesi ini pernah memiliki pembayaran/pesanan selesai atau direfund penuh.
+    -- Bila ya, sesi berstatus 'closed' (bukan 'cancelled'). Hanya sesi yang batal sebelum
+    -- pernah lunas yang ditandai 'cancelled'.
+    select count(*)
+    into v_settled_history_count
+    from public.orders
+    where dining_session_id = p_session_id
+      and coalesce(order_kind, 'standard') = 'standard'
+      and (
+        status = 'refunded'
+        or coalesce(paid_total, 0) > 0
+      );
+
+    v_closed_session_status := case
+      when v_settled_history_count > 0 then 'closed'
+      else 'cancelled'
+    end;
+
+    v_target_status := 'empty';
+
+    update public.dining_sessions
+    set
+      status = v_closed_session_status,
+      closed_at = pg_catalog.now(),
+      closed_by = p_actor_id,
+      updated_at = pg_catalog.now()
+    where id = p_session_id
+      and status = 'open';
+
+  end if;
+
+  update public.dining_tables
+  set
+    status = v_target_status,
+    updated_at = pg_catalog.now()
+  where id = p_table_id;
+
+  return v_target_status;
+end;
+$$;
+
+revoke all
+  on function public.sync_dining_table_status_internal(uuid, uuid, uuid)
+  from public, anon, authenticated, service_role;
+
+
+create or replace function public.get_dining_session_summary(
+  p_table_id uuid
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_role text;
+  v_session record;
+  v_table record;
+  v_summary record;
+  v_orders jsonb := '[]'::jsonb;
+  v_reserved_alloc_count integer := 0;
+  v_pending_trx_count integer := 0;
+  v_processing_webhook_count integer := 0;
+  v_pending_refund_count integer := 0;
+  v_session_pending_refund_total integer := 0;
+  v_can_close boolean := false;
+  v_blocking_reason text := null;
+begin
+  v_user_role := public.current_user_role();
+  if coalesce(v_user_role, '') not in ('admin', 'kasir') then
+    raise exception 'Hanya admin atau kasir yang berhak mengakses ringkasan sesi meja.';
+  end if;
+
+  select * into v_table
+  from public.dining_tables
+  where id = p_table_id;
+
+  if not found then
+    return null;
+  end if;
+
+  select * into v_session
+  from public.dining_sessions
+  where table_id = p_table_id
+    and status = 'open'
+  limit 1;
+
+  if not found or v_session.id is null then
+    return pg_catalog.jsonb_build_object(
+      'table_id', v_table.id,
+      'table_name', v_table.name,
+      'table_status', v_table.status,
+      'has_active_session', false
+    );
+  end if;
+
+  select pg_catalog.jsonb_agg(
+    pg_catalog.jsonb_build_object(
+      'id', o.id,
+      'order_number', o.order_number,
+      'status', o.status,
+      'payment_status', o.payment_status,
+      'kds_status', o.kds_status,
+      'subtotal', o.subtotal,
+      'discount_total', o.discount_total,
+      'tax_total', o.tax_total,
+      'service_total', o.service_total,
+      'grand_total', o.grand_total,
+      'paid_total', o.paid_total,
+      'refunded_total', coalesce(o.refunded_total, 0),
+      'remaining_balance', (o.grand_total - o.paid_total),
+      'created_at', o.created_at
+    ) order by o.created_at asc
+  ) into v_orders
+  from public.orders o
+  where o.dining_session_id = v_session.id
+    and coalesce(o.order_kind, 'standard') = 'standard';
+
+  select
+    count(*) as total_orders,
+    count(*) filter (where status in ('awaiting_payment', 'partially_paid')) as unpaid_orders_count,
+    count(*) filter (where status = 'paid') as uncompleted_orders_count,
+    count(*) filter (where kds_status in ('queued', 'preparing', 'ready')) as active_kds_count,
+    count(*) filter (where status = 'completed') as completed_orders_count,
+    count(*) filter (where status in ('cancelled', 'refunded')) as closed_orders_count,
+    coalesce(sum(subtotal) filter (where status not in ('cancelled', 'refunded')), 0) as session_subtotal,
+    coalesce(sum(discount_total) filter (where status not in ('cancelled', 'refunded')), 0) as session_discount_total,
+    coalesce(sum(tax_total) filter (where status not in ('cancelled', 'refunded')), 0) as session_tax_total,
+    coalesce(sum(service_total) filter (where status not in ('cancelled', 'refunded')), 0) as session_service_total,
+    coalesce(sum(grand_total) filter (where status not in ('cancelled', 'refunded')), 0) as session_grand_total,
+    coalesce(sum(paid_total) filter (where status not in ('cancelled', 'refunded')), 0) as session_paid_total,
+    coalesce(sum(refunded_total), 0) as session_refunded_total
+  into v_summary
+  from public.orders
+  where dining_session_id = v_session.id
+    and coalesce(order_kind, 'standard') = 'standard';
+
+  -- Refund moneter yang sudah disetujui (approval_status = 'approved') tetapi
+  -- pencairannya belum selesai (handover tunai pending / status gateway historis)
+  -- wajib menahan penutupan sesi meja.
+  select
+    count(*)::integer,
+    coalesce(sum(
+      case
+        when exists (select 1 from public.refund_payout_allocations a where a.refund_id = r.id) then
+          coalesce((
+            select sum(a.amount)
+            from public.refund_payout_allocations a
+            where a.refund_id = r.id
+              and a.payout_status in ('pending', 'processing', 'reconciliation_required')
+          ), 0)
+        else r.amount
+      end
+    ), 0)::integer
+  into v_pending_refund_count, v_session_pending_refund_total
+  from public.refunds r
+  join public.orders o on o.id = r.order_id
+  where o.dining_session_id = v_session.id
+    and r.approval_status = 'approved'
+    and r.resolution_type <> 'replacement'
+    and r.status = 'pending'
+    and r.payout_status in ('pending', 'processing', 'reconciliation_required');
+
+  select count(*)::integer into v_reserved_alloc_count
+  from public.order_allocations oa
+  join public.orders o on o.id = oa.order_id
+  where o.dining_session_id = v_session.id
+    and oa.allocation_status = 'reserved';
+
+  select count(*)::integer into v_pending_trx_count
+  from public.midtrans_transactions mt
+  join public.orders o on o.id = mt.order_id
+  where o.dining_session_id = v_session.id
+    and mt.lifecycle_status in (
+      'initiated', 'token_created', 'pending', 'capture_challenge', 'reconciliation_required'
+    );
+
+  select count(*)::integer into v_processing_webhook_count
+  from public.midtrans_webhook_events mwe
+  join public.midtrans_transactions mt on mt.midtrans_order_id = mwe.midtrans_order_id
+  join public.orders o on o.id = mt.order_id
+  where o.dining_session_id = v_session.id
+    and mwe.processing_result in ('received', 'processing');
+
+  if coalesce(v_summary.unpaid_orders_count, 0) > 0 then
+    v_can_close := false;
+    v_blocking_reason := 'Terdapat pesanan yang belum lunas.';
+  elsif (coalesce(v_summary.session_grand_total, 0) - coalesce(v_summary.session_paid_total, 0)) > 0 then
+    v_can_close := false;
+    v_blocking_reason := 'Masih ada sisa tagihan belum dibayar.';
+  elsif v_reserved_alloc_count > 0 then
+    v_can_close := false;
+    v_blocking_reason := 'Terdapat alokasi pembayaran split bill yang masih berstatus reserved.';
+  elsif v_pending_trx_count > 0 then
+    v_can_close := false;
+    v_blocking_reason := 'Terdapat transaksi gateway Midtrans yang masih aktif / belum selesai.';
+  elsif v_processing_webhook_count > 0 then
+    v_can_close := false;
+    v_blocking_reason := 'Terdapat notifikasi pembayaran webhook Midtrans yang sedang diproses.';
+  elsif v_pending_refund_count > 0 then
+    v_can_close := false;
+    v_blocking_reason := 'Terdapat refund tunai yang sudah disetujui dan masih menunggu penyerahan uang tunai kepada pelanggan.';
+  elsif coalesce(v_summary.uncompleted_orders_count, 0) > 0 then
+    v_can_close := false;
+    v_blocking_reason := 'Terdapat pesanan lunas yang belum diserahkan ke pelanggan.';
+  elsif coalesce(v_summary.active_kds_count, 0) > 0 then
+    v_can_close := false;
+    v_blocking_reason := 'Terdapat pesanan yang masih diproses dapur atau siap diambil.';
+  else
+    v_can_close := true;
+    v_blocking_reason := null;
+  end if;
+
+  return pg_catalog.jsonb_build_object(
+    'table_id', v_table.id,
+    'table_name', v_table.name,
+    'table_status', v_table.status,
+    'has_active_session', true,
+    'session_id', v_session.id,
+    'opened_at', v_session.opened_at,
+    'total_orders', coalesce(v_summary.total_orders, 0),
+    'unpaid_orders_count', coalesce(v_summary.unpaid_orders_count, 0),
+    'uncompleted_orders_count', coalesce(v_summary.uncompleted_orders_count, 0),
+    'completed_orders_count', coalesce(v_summary.completed_orders_count, 0),
+    'closed_orders_count', coalesce(v_summary.closed_orders_count, 0),
+    'reserved_allocations_count', v_reserved_alloc_count,
+    'pending_midtrans_transactions_count', v_pending_trx_count,
+    'processing_webhooks_count', v_processing_webhook_count,
+    'pending_refund_count', v_pending_refund_count,
+    'session_subtotal', coalesce(v_summary.session_subtotal, 0),
+    'session_discount_total', coalesce(v_summary.session_discount_total, 0),
+    'session_tax_total', coalesce(v_summary.session_tax_total, 0),
+    'session_service_total', coalesce(v_summary.session_service_total, 0),
+    'session_grand_total', coalesce(v_summary.session_grand_total, 0),
+    'session_paid_total', coalesce(v_summary.session_paid_total, 0),
+    'session_refunded_total', coalesce(v_summary.session_refunded_total, 0),
+    'session_pending_refund_total', v_session_pending_refund_total,
+    'session_remaining_balance', greatest(0, (coalesce(v_summary.session_grand_total, 0) - coalesce(v_summary.session_paid_total, 0))),
+    'can_close_session', v_can_close,
+    'blocking_reason', v_blocking_reason,
+    'orders', coalesce(v_orders, '[]'::jsonb)
+  );
+end;
+$$;
+
+revoke all on function public.get_dining_session_summary(uuid) from public, anon;
+grant execute on function public.get_dining_session_summary(uuid) to authenticated, service_role;
+
+
+create or replace function public.close_dining_session_atomic(
+  p_table_id uuid,
+  p_session_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_id uuid;
+  v_user_role text;
+  v_table record;
+  v_session record;
+  v_unpaid_count integer := 0;
+  v_remaining_balance integer := 0;
+  v_reserved_alloc_count integer := 0;
+  v_pending_trx_count integer := 0;
+  v_processing_webhook_count integer := 0;
+  v_pending_refund_count integer := 0;
+  v_uncompleted_order_count integer := 0;
+  v_active_kds_count integer := 0;
+  v_total_orders integer := 0;
+  v_now timestamptz := pg_catalog.now();
+begin
+  v_user_id := auth.uid();
+  v_user_role := public.current_user_role();
+
+  if v_user_id is null or coalesce(v_user_role, '') not in ('admin', 'kasir') then
+    raise exception 'Hanya admin atau kasir yang berhak menutup kunjungan meja.';
+  end if;
+
+  if p_table_id is null or p_session_id is null then
+    raise exception 'Parameter meja dan sesi kunjungan wajib diisi.';
+  end if;
+
+  -- Lock hierarkis kanonikal: L1 -> L2 -> L3 -> L4 -> L5 -> L7
+  select * into v_table
+  from public.dining_tables
+  where id = p_table_id
+  for update;
+
+  if not found or not v_table.is_active then
+    raise exception 'Meja tidak ditemukan atau sedang tidak aktif.';
+  end if;
+
+  select * into v_session
+  from public.dining_sessions
+  where id = p_session_id
+  for update;
+
+  if not found then
+    raise exception 'Sesi kunjungan tidak ditemukan.';
+  end if;
+
+  if v_session.table_id <> p_table_id then
+    raise exception 'Sesi kunjungan tidak sesuai dengan meja yang dipilih.';
+  end if;
+
+  if v_session.status <> 'open' then
+    raise exception 'Sesi kunjungan sudah tidak aktif (status: %).', v_session.status;
+  end if;
+
+  perform 1
+  from public.orders
+  where dining_session_id = p_session_id
+  order by id asc
+  for update;
+
+  perform 1
+  from public.order_allocations oa
+  join public.orders o on o.id = oa.order_id
+  where o.dining_session_id = p_session_id
+  order by oa.id asc
+  for update;
+
+  perform 1
+  from public.midtrans_transactions mt
+  join public.orders o on o.id = mt.order_id
+  where o.dining_session_id = p_session_id
+  order by mt.id asc
+  for update;
+
+  perform 1
+  from public.refunds r
+  join public.orders o on o.id = r.order_id
+  where o.dining_session_id = p_session_id
+  order by r.id asc
+  for update;
+
+  select count(*)::integer into v_unpaid_count
+  from public.orders
+  where dining_session_id = p_session_id
+    and coalesce(order_kind, 'standard') = 'standard'
+    and status in ('awaiting_payment', 'partially_paid');
+
+  if v_unpaid_count > 0 then
+    raise exception 'Tidak dapat menutup sesi: Terdapat % pesanan yang belum lunas pada meja ini.', v_unpaid_count;
+  end if;
+
+  select coalesce(sum(grand_total - paid_total), 0)::integer into v_remaining_balance
+  from public.orders
+  where dining_session_id = p_session_id
+    and coalesce(order_kind, 'standard') = 'standard'
+    and status not in ('cancelled', 'refunded');
+
+  if v_remaining_balance > 0 then
+    raise exception 'Tidak dapat menutup sesi: Masih terdapat sisa kewajiban pembayaran sebesar Rp % pada sesi ini.', v_remaining_balance;
+  end if;
+
+  select count(*)::integer into v_reserved_alloc_count
+  from public.order_allocations oa
+  join public.orders o on o.id = oa.order_id
+  where o.dining_session_id = p_session_id
+    and oa.allocation_status = 'reserved';
+
+  if v_reserved_alloc_count > 0 then
+    raise exception 'Tidak dapat menutup sesi: Terdapat alokasi pembayaran split bill yang masih berstatus reserved.';
+  end if;
+
+  select count(*)::integer into v_pending_trx_count
+  from public.midtrans_transactions mt
+  join public.orders o on o.id = mt.order_id
+  where o.dining_session_id = p_session_id
+    and mt.lifecycle_status in (
+      'initiated', 'token_created', 'pending', 'capture_challenge', 'reconciliation_required'
+    );
+
+  if v_pending_trx_count > 0 then
+    raise exception 'Tidak dapat menutup sesi: Terdapat transaksi gateway Midtrans yang masih aktif / belum mencapai status terminal.';
+  end if;
+
+  select count(*)::integer into v_processing_webhook_count
+  from public.midtrans_webhook_events mwe
+  join public.midtrans_transactions mt on mt.midtrans_order_id = mwe.midtrans_order_id
+  join public.orders o on o.id = mt.order_id
+  where o.dining_session_id = p_session_id
+    and mwe.processing_result in ('received', 'processing');
+
+  if v_processing_webhook_count > 0 then
+    raise exception 'Tidak dapat menutup sesi: Terdapat notifikasi pembayaran webhook Midtrans yang sedang diproses.';
+  end if;
+
+  select count(*)::integer into v_pending_refund_count
+  from public.refunds r
+  join public.orders o on o.id = r.order_id
+  where o.dining_session_id = p_session_id
+    and r.approval_status = 'approved'
+    and r.resolution_type <> 'replacement'
+    and r.status = 'pending'
+    and r.payout_status in ('pending', 'processing', 'reconciliation_required');
+
+  if v_pending_refund_count > 0 then
+    raise exception 'Tidak dapat menutup sesi: Terdapat % refund yang sudah disetujui tetapi belum selesai diserahkan kepada pelanggan.', v_pending_refund_count;
+  end if;
+
+  select count(*)::integer into v_uncompleted_order_count
+  from public.orders
+  where dining_session_id = p_session_id
+    and coalesce(order_kind, 'standard') = 'standard'
+    and status = 'paid';
+
+  if v_uncompleted_order_count > 0 then
+    raise exception 'Tidak dapat menutup sesi: Terdapat % pesanan yang sudah lunas tetapi belum selesai diserahkan ke pelanggan (status belum completed).',
+      v_uncompleted_order_count;
+  end if;
+
+  select count(*)::integer into v_active_kds_count
+  from public.orders
+  where dining_session_id = p_session_id
+    and coalesce(order_kind, 'standard') = 'standard'
+    and kds_status in ('queued', 'preparing', 'ready');
+
+  if v_active_kds_count > 0 then
+    raise exception 'Tidak dapat menutup sesi: Terdapat pesanan yang masih dalam antrean dapur atau siap diambil (kds_status: queued/preparing/ready).';
+  end if;
+
+  select count(*)::integer into v_total_orders
+  from public.orders
+  where dining_session_id = p_session_id
+    and coalesce(order_kind, 'standard') = 'standard';
+
+  update public.dining_sessions
+  set
+    status = 'closed',
+    closed_at = v_now,
+    closed_by = v_user_id,
+    updated_at = v_now
+  where id = p_session_id;
+
+  update public.dining_tables
+  set
+    status = 'empty',
+    updated_at = v_now
+  where id = p_table_id;
+
+  insert into public.audit_logs (
+    action,
+    user_id,
+    entity,
+    entity_id,
+    details
+  ) values (
+    'table.session_closed',
+    v_user_id,
+    'dining_session',
+    p_session_id::text,
+    pg_catalog.jsonb_build_object(
+      'table_id', p_table_id,
+      'table_name', v_table.name,
+      'orders_count', v_total_orders
+    )
+  );
+
+  return pg_catalog.jsonb_build_object(
+    'table_id', p_table_id,
+    'session_id', p_session_id,
+    'session_status', 'closed',
+    'table_status', 'empty',
+    'orders_count', v_total_orders,
+    'closed_at', v_now
+  );
+end;
+$$;
+
+revoke all on function public.close_dining_session_atomic(uuid, uuid) from public, anon;
+grant execute on function public.close_dining_session_atomic(uuid, uuid) to authenticated, service_role;
 
 commit;

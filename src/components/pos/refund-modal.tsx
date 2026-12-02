@@ -1,5 +1,12 @@
 "use client";
 
+/**
+ * @deprecated Komponen legacy F2.4/F5 (`RefundModal`) sudah tidak di-mount di alur POS aktif
+ * karena seluruh pengajuan refund menggunakan `RefundRequestModal` + alur dua tahap tunai R6
+ * dan action `processOrderRefundAction` / `confirmMidtransRefundAction` telah dinonaktifkan.
+ * Dipertahankan sementara untuk menjaga kompatibilitas test kontrak statis F5.1 & F5.2.
+ */
+
 import { useEffect, useId, useState, useTransition } from "react";
 import { Clock, DollarSign, Loader2, RotateCcw, ShieldAlert, Wallet } from "lucide-react";
 import { toast } from "sonner";

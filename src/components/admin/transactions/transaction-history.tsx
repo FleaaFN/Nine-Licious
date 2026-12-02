@@ -1585,7 +1585,10 @@ export function TransactionHistory({
                                           : r.refundType}
                                       </Badge>
                                       <p className="text-[11px] text-muted-foreground capitalize">
-                                        {r.payoutMethod ?? r.refundMethod}
+                                        {(r.payoutMethod ?? r.refundMethod) ===
+                                        "cash"
+                                          ? "Tunai"
+                                          : (r.payoutMethod ?? r.refundMethod)}
                                       </p>
                                     </div>
                                   </TableCell>
@@ -1638,9 +1641,13 @@ export function TransactionHistory({
                                         variant="outline"
                                         className="bg-amber-50 text-amber-700 border-amber-300 font-semibold"
                                       >
-                                        {r.payoutStatus
-                                          ? PAYOUT_STATUS_LABELS[r.payoutStatus]
-                                          : "Menunggu Persetujuan"}
+                                        {r.approvalStatus === "pending_approval"
+                                          ? "Menunggu Persetujuan"
+                                          : r.payoutStatus
+                                            ? PAYOUT_STATUS_LABELS[
+                                                r.payoutStatus
+                                              ]
+                                            : "Menunggu Penyerahan Tunai"}
                                       </Badge>
                                     ) : (
                                       <Badge

@@ -25,6 +25,7 @@ import {
 import type { CsvExportResult } from "@/lib/export/types";
 import { getComprehensiveReportAction } from "@/lib/reports/actions";
 import { getJakartaDateToday } from "@/lib/reports/calculations";
+import { getOutOfShiftCashRefundsAction } from "@/lib/shifts/actions";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { TransactionFilterInput } from "@/lib/transactions/types";
 import { transactionFilterSchema } from "@/lib/transactions/validation";
@@ -564,7 +565,66 @@ export async function exportShiftsCsvAction(options?: {
   });
 
   const filename = `rekonsiliasi-shift-${getJakartaDateToday()}.csv`;
-  const csvContent = buildCsvDocument(headers, rows);
+
+  // Sertakan rekap pengeluaran refund tunai Admin di luar shift (shift_id IS NULL)
+  // secara terpisah agar tidak mencemari saldo laci kasir.
+  const includeOutOfShift = !options?.cashierId || options.cashierId === "all";
+  const outOfShiftRes = includeOutOfShift
+    ? await getOutOfShiftCashRefundsAction({
+        startDate: options?.startDate,
+        endDate: options?.endDate,
+        limit: 2000,
+      })
+    : null;
+  const outOfShiftSummary =
+    outOfShiftRes?.ok && outOfShiftRes.data
+      ? outOfShiftRes.data
+      : { totalAmount: 0, count: 0, items: [] };
+
+  const outOfShiftRows = [
+    ...outOfShiftSummary.items.map((item) => [
+      item.id,
+      formatJakartaDateTime(item.createdAt),
+      item.refundNumber || "-",
+      item.orderNumber || "-",
+      item.actorName,
+      `@${item.actorUsername}`,
+      item.reason,
+      item.amount,
+    ]),
+    [
+      "TOTAL_OUT_OF_SHIFT",
+      "-",
+      `${outOfShiftSummary.count} transaksi`,
+      "-",
+      "-",
+      "-",
+      "Total pengeluaran refund tunai di luar shift (tidak mengurangi kas drawer kasir)",
+      outOfShiftSummary.totalAmount,
+    ],
+  ];
+
+  const csvContent = buildMultiSectionCsv([
+    {
+      title: "Rekonsiliasi Shift & Kas Drawer Kasir",
+      headers,
+      rows,
+    },
+    {
+      title: "Pengeluaran Refund Tunai Di Luar Shift (Admin out_of_shift)",
+      headers: [
+        "ID Mutasi",
+        "Waktu Pencatatan (WIB)",
+        "No. Refund",
+        "No. Pesanan",
+        "Petugas Admin",
+        "Username",
+        "Alasan / Keterangan",
+        "Nominal Refund Tunai",
+      ],
+      rows: outOfShiftRows,
+    },
+  ]);
 
   return {
     ok: true,

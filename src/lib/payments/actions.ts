@@ -352,31 +352,9 @@ export async function processOrderRefundAction(
     };
   }
 
-  // 4. Eksekusi RPC Atomik process_order_refund_atomic
-  const { data: rpcResult, error: rpcErr } = await supabase.rpc(
-    "process_order_refund_atomic",
-    {
-      p_order_id: input.orderId,
-      p_amount: input.amount,
-      p_refund_type: input.refundType,
-      p_refund_method: input.refundMethod,
-      p_reason: input.reason,
-      p_payment_id: input.paymentId ?? null,
-      p_idempotency_key: input.idempotencyKey,
-      p_shift_id: input.shiftId ?? null,
-    },
-  );
-
-  if (rpcErr) {
-    return {
-      ok: false,
-      message: formatSafePaymentError(rpcErr.message),
-    };
-  }
-
-  const result = rpcResult as unknown as RefundProcessingResult;
-
-  // 5. Revalidasi Jalur Tampilan Terkait
+  // 4. Jalur refund langsung telah ditutup sesuai kebijakan R6 Cash-Only & Two-Step Handover.
+  //    Seluruh pengajuan refund baru wajib melalui Pengajuan -> Persetujuan Admin -> Konfirmasi Penyerahan Tunai.
+  void input.shiftId;
   revalidatePath("/pos");
   revalidatePath("/pos/orders");
   revalidatePath("/pos/floor");
@@ -385,28 +363,16 @@ export async function processOrderRefundAction(
   revalidatePath("/pos/shift");
   revalidatePath("/admin/shifts");
 
-  const successMsg =
-    result.status === "pending"
-      ? `Permintaan refund ${result.refund_number} (Rp ${result.amount.toLocaleString("id-ID")}) dicatat sebagai pending. Menunggu konfirmasi gateway.`
-      : `Pengembalian dana ${result.refund_number} (Rp ${result.amount.toLocaleString("id-ID")}) berhasil diproses.`;
-
   return {
-    ok: true,
-    message: result.is_duplicate
-      ? `Transaksi idempoten: Refund ${result.refund_number} telah diproses sebelumnya.`
-      : successMsg,
-    data: result,
+    ok: false,
+    message:
+      "Jalur refund langsung (processOrderRefundAction) telah dinonaktifkan. Seluruh pengajuan refund baru wajib melalui alur Pengajuan -> Persetujuan Admin -> Konfirmasi Penyerahan Uang Tunai.",
   };
 }
 
 /**
- * Mengonfirmasi transaksi refund Midtrans yang berstatus pending setelah menerima
- * respons sukses dari Midtrans API atau verifikasi webhook HMAC-SHA512.
- *
- * Persyaratan Keamanan F2.4:
- * 1. Dipanggil hanya oleh server-side context dengan service_role client.
- * 2. Hanya Admin yang dapat memicu konfirmasi ini dari server action.
- * 3. RPC confirm_midtrans_refund_atomic memiliki privilege eksklusif service_role.
+ * Dinonaktifkan sesuai kebijakan Refund Tunai: Midtrans hanya untuk menerima pembayaran pelanggan,
+ * tidak digunakan untuk mengembalikan dana.
  */
 export async function confirmMidtransRefundAction(rawInput: {
   refundId: string;
@@ -414,56 +380,15 @@ export async function confirmMidtransRefundAction(rawInput: {
   expectedAmount?: number;
   gatewayPayload?: Record<string, unknown>;
 }): Promise<PaymentActionResult<RefundProcessingResult>> {
-  // 1. Otorisasi Admin
   const adminActor = await getAdminActor();
   if (!adminActor.ok) {
     return { ok: false, message: adminActor.message };
   }
-
-  if (!rawInput.refundId || !rawInput.gatewayRefundId) {
-    return {
-      ok: false,
-      message: "ID refund dan Gateway refund ID wajib disertakan.",
-    };
-  }
-
-  // 2. Klien Supabase Admin (Service Role)
-  const adminClient = createSupabaseAdminClient();
-  if (!adminClient) {
-    return {
-      ok: false,
-      message: "Koneksi database admin (service_role) tidak tersedia.",
-    };
-  }
-
-  // 3. Eksekusi RPC confirm_midtrans_refund_atomic
-  const { data: rpcResult, error: rpcErr } = await adminClient.rpc(
-    "confirm_midtrans_refund_atomic",
-    {
-      p_refund_id: rawInput.refundId,
-      p_gateway_refund_id: rawInput.gatewayRefundId.trim(),
-      p_expected_amount: rawInput.expectedAmount ?? null,
-      p_gateway_payload: rawInput.gatewayPayload ?? {},
-    },
-  );
-
-  if (rpcErr) {
-    return {
-      ok: false,
-      message: formatSafePaymentError(rpcErr.message),
-    };
-  }
-
-  const result = rpcResult as unknown as RefundProcessingResult;
-
-  revalidatePath("/pos");
-  revalidatePath("/pos/floor");
-  revalidatePath("/admin");
-
+  void rawInput;
   return {
-    ok: true,
-    message: `Refund Midtrans ${result.refund_number} berhasil dikonfirmasi oleh gateway.`,
-    data: result,
+    ok: false,
+    message:
+      "Pengembalian dana via gateway Midtrans telah dinonaktifkan. Seluruh refund uang dilakukan secara tunai setelah persetujuan Admin.",
   };
 }
 

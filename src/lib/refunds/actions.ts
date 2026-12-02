@@ -1,10 +1,7 @@
 "use server";
 
-import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { logAudit } from "@/lib/auth/audit";
 import { getAdminActor, getCashierActor } from "@/lib/auth/session";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type {
   NotificationType,
@@ -28,10 +25,11 @@ import {
   type HistoricalRefundClaimRow,
 } from "./calculations";
 import {
-  appendMidtransConfirmationNoteToMetadata,
   buildRefundStatusHistory,
   computeRefundQueueSummary,
   extractApprovalNotesFromMetadata,
+  extractCashHandedOverByNameFromMetadata,
+  extractHandoverNotesFromMetadata,
   extractMidtransConfirmationNotesFromMetadata,
   matchesRefundSearch,
   matchesRefundStatusFilter,
@@ -49,10 +47,9 @@ import {
   approveOrderRefundSchema,
   attachRefundEvidenceSchema,
   cancelOrderRefundSchema,
-  completeRefundManualFallbackSchema,
+  confirmCashRefundHandoverSchema,
   fieldErrorsFrom,
   firstZodError,
-  recordMidtransRefundConfirmationNoteSchema,
   recordRefundCorrectionSchema,
   rejectOrderRefundSchema,
   requestOrderRefundSchema,
@@ -78,24 +75,20 @@ function formatRefundRpcError(rawMessage: string): string {
   const msg = (rawMessage || "").trim();
   if (!msg) return "Terjadi kesalahan saat memproses permintaan refund.";
   if (msg.includes("Could not find the function")) {
-    return "Fungsi refund terbaru (R1-R5) belum tersedia di database.";
+    return "Fungsi refund terbaru (R1-R6) belum tersedia di database.";
   }
   return msg;
 }
 
 function derivePayoutMethodFromPayment(
-  paymentMethod: string,
-  paymentSource: string,
+  _paymentMethod: string,
+  _paymentSource: string,
 ): RefundPayoutMethod {
-  if (
-    paymentMethod === "midtrans" ||
-    paymentSource === "midtrans_snap" ||
-    paymentSource === "qris_midtrans"
-  ) {
-    return "midtrans";
-  }
-  if (paymentMethod === "cash") return "cash";
-  return "transfer";
+  void _paymentMethod;
+  void _paymentSource;
+  // Kebijakan Refund Tunai: seluruh pengembalian uang wajib diserahkan secara tunai (cash),
+  // termasuk untuk pesanan yang dibayar via Midtrans atau Split Bill.
+  return "cash";
 }
 
 function extractTableName(
@@ -162,6 +155,7 @@ export async function getOrderRefundContextAction(
           "id, cashier_id, opened_at, expected_cash, status, cashier:profiles!shifts_cashier_id_fkey(full_name, username)",
         )
         .eq("status", "open")
+        .eq("cashier_id", actor.session.user.id)
         .order("opened_at", { ascending: false }),
     ]);
 
@@ -483,15 +477,15 @@ export async function getRefundManagementListAction(filter?: {
       profileNameMap.set(r.reviewed_by, revObj.full_name);
     }
   }
-  const missingCancellerIds = Array.from(
+  const missingProfileIds = Array.from(
     new Set(
       rows
-        .map((r) => r.cancelled_by ?? null)
+        .flatMap((r) => [r.cancelled_by ?? null, r.payout_completed_by ?? null])
         .filter((id): id is string => Boolean(id) && !profileNameMap.has(id!)),
     ),
   );
 
-  const [evidenceRes, replacementsRes, cancellersRes] = await Promise.all([
+  const [evidenceRes, replacementsRes, extraProfilesRes] = await Promise.all([
     refundIds.length > 0
       ? supabase
           .from("refund_evidence")
@@ -510,15 +504,15 @@ export async function getRefundManagementListAction(filter?: {
             replacement_order_id: string | null;
           }>,
         }),
-    missingCancellerIds.length > 0
+    missingProfileIds.length > 0
       ? supabase
           .from("profiles")
           .select("id, full_name")
-          .in("id", missingCancellerIds)
+          .in("id", missingProfileIds)
       : Promise.resolve({ data: [] as Array<{ id: string; full_name: string }> }),
   ]);
 
-  for (const prof of (cancellersRes.data ?? []) as Array<{
+  for (const prof of (extraProfilesRes.data ?? []) as Array<{
     id: string;
     full_name: string;
   }>) {
@@ -603,6 +597,7 @@ export async function getRefundManagementListAction(filter?: {
       rejectionReason: r.rejection_reason ?? null,
       cancellationReason: r.cancellation_reason ?? null,
       approvalNotes: extractApprovalNotesFromMetadata(r.metadata),
+      handoverNotes: extractHandoverNotesFromMetadata(r.metadata),
       midtransConfirmationNotes: extractMidtransConfirmationNotesFromMetadata(
         r.metadata,
       ),
@@ -618,6 +613,11 @@ export async function getRefundManagementListAction(filter?: {
         : null,
       cancelledAt: r.cancelled_at ?? null,
       payoutCompletedAt: r.payout_completed_at ?? null,
+      payoutCompletedBy: r.payout_completed_by ?? null,
+      payoutCompletedByName: r.payout_completed_by
+        ? (profileNameMap.get(r.payout_completed_by) ??
+          extractCashHandedOverByNameFromMetadata(r.metadata))
+        : extractCashHandedOverByNameFromMetadata(r.metadata),
       gatewayRefundId: r.gateway_refund_id ?? null,
       payoutReference: r.payout_reference ?? null,
       shiftId: r.shift_id ?? null,
@@ -703,6 +703,11 @@ export async function getRefundDetailAction(
     Boolean(r.cancelled_by) &&
     r.cancelled_by !== r.requested_by &&
     r.cancelled_by !== r.reviewed_by;
+  const needsPayoutCompleterLookup =
+    Boolean(r.payout_completed_by) &&
+    r.payout_completed_by !== r.requested_by &&
+    r.payout_completed_by !== r.reviewed_by &&
+    r.payout_completed_by !== r.cancelled_by;
 
   const [
     itemsRes,
@@ -713,6 +718,7 @@ export async function getRefundDetailAction(
     orderContextRes,
     notifsRes,
     cancellerRes,
+    payoutCompleterRes,
   ] = await Promise.all([
     supabase
       .from("refund_items")
@@ -752,6 +758,13 @@ export async function getRefundDetailAction(
           .from("profiles")
           .select("full_name")
           .eq("id", r.cancelled_by)
+          .maybeSingle<{ full_name: string }>()
+      : Promise.resolve({ data: null }),
+    needsPayoutCompleterLookup && r.payout_completed_by
+      ? supabase
+          .from("profiles")
+          .select("full_name")
+          .eq("id", r.payout_completed_by)
           .maybeSingle<{ full_name: string }>()
       : Promise.resolve({ data: null }),
   ]);
@@ -845,7 +858,18 @@ export async function getRefundDetailAction(
         ? reviewerName
         : (cancellerRes.data?.full_name ?? null)
     : null;
+  const payoutCompletedByName = r.payout_completed_by
+    ? r.payout_completed_by === r.requested_by
+      ? requesterName
+      : r.payout_completed_by === r.reviewed_by
+        ? reviewerName
+        : r.payout_completed_by === r.cancelled_by
+          ? cancellerName
+          : (payoutCompleterRes.data?.full_name ??
+            extractCashHandedOverByNameFromMetadata(r.metadata))
+    : extractCashHandedOverByNameFromMetadata(r.metadata);
   const approvalNotes = extractApprovalNotesFromMetadata(r.metadata);
+  const handoverNotes = extractHandoverNotesFromMetadata(r.metadata);
   const midtransConfirmationNotes =
     extractMidtransConfirmationNotesFromMetadata(r.metadata);
 
@@ -870,6 +894,7 @@ export async function getRefundDetailAction(
     rejectionReason: r.rejection_reason ?? null,
     cancellationReason: r.cancellation_reason ?? null,
     approvalNotes,
+    handoverNotes,
     midtransConfirmationNotes,
     requestedBy: r.requested_by,
     requesterName,
@@ -881,6 +906,8 @@ export async function getRefundDetailAction(
     cancellerName,
     cancelledAt: r.cancelled_at ?? null,
     payoutCompletedAt: r.payout_completed_at ?? null,
+    payoutCompletedBy: r.payout_completed_by ?? null,
+    payoutCompletedByName,
     gatewayRefundId: r.gateway_refund_id ?? null,
     payoutReference: r.payout_reference ?? null,
     shiftId: r.shift_id ?? null,
@@ -1016,7 +1043,7 @@ export async function requestOrderRefundAction(
       ? input.payoutAllocations.map((al) => ({
           payment_id: al.paymentId,
           amount: al.amount,
-          payout_method: al.payoutMethod,
+          payout_method: "cash",
         }))
       : null;
 
@@ -1027,13 +1054,14 @@ export async function requestOrderRefundAction(
     p_reason: input.reason,
     p_chronology: input.chronology,
     p_items: rpcItems,
-    p_preferred_payout_method: input.preferredPayoutMethod ?? null,
+    p_preferred_payout_method:
+      input.resolutionType === "replacement" ? null : "cash",
     p_payment_id: input.paymentId ?? null,
     p_receipt_verified: input.receiptVerified,
     p_duplicate_payment_amount: input.duplicatePaymentAmount ?? null,
     p_auto_approve: isAdmin ? Boolean(input.autoApprove) : false,
     p_payout_allocations: isAdmin ? rpcAllocations : null,
-    p_shift_id: isAdmin ? (input.shiftId ?? null) : null,
+    p_shift_id: null,
     p_idempotency_key: input.idempotencyKey,
   });
 
@@ -1048,7 +1076,9 @@ export async function requestOrderRefundAction(
   return {
     ok: true,
     message: approvedNow
-      ? `Pengajuan ${String(res.refund_number ?? "")} berhasil dibuat dan disetujui Admin.`
+      ? input.resolutionType === "replacement"
+        ? `Pengajuan ${String(res.refund_number ?? "")} disetujui dan tiket replacement dikirim ke dapur.`
+        : `Pengajuan ${String(res.refund_number ?? "")} disetujui Admin dan menunggu penyerahan uang tunai kepada pelanggan.`
       : `Pengajuan ${String(res.refund_number ?? "")} berhasil dikirim ke antrean persetujuan Admin.`,
     data: res,
   };
@@ -1141,14 +1171,14 @@ export async function approveOrderRefundAction(
       ? input.payoutAllocations.map((al) => ({
           payment_id: al.paymentId,
           amount: al.amount,
-          payout_method: al.payoutMethod,
+          payout_method: "cash",
         }))
       : null;
 
   const { data, error } = await supabase.rpc("approve_order_refund_atomic", {
     p_refund_id: input.refundId,
     p_payout_allocations: rpcAllocations,
-    p_shift_id: input.shiftId ?? null,
+    p_shift_id: null,
     p_approval_notes: input.approvalNotes ?? null,
     p_idempotency_key: input.idempotencyKey ?? null,
   });
@@ -1159,9 +1189,12 @@ export async function approveOrderRefundAction(
 
   revalidateRefundRelatedPaths();
   const res = (data ?? {}) as Record<string, unknown>;
+  const isReplacement = res.resolution_type === "replacement";
   return {
     ok: true,
-    message: `Pengajuan ${String(res.refund_number ?? "")} berhasil disetujui.`,
+    message: isReplacement
+      ? `Pengajuan ${String(res.refund_number ?? "")} disetujui dan diteruskan ke dapur.`
+      : `Pengajuan ${String(res.refund_number ?? "")} disetujui Admin. Menunggu penyerahan uang tunai kepada pelanggan.`,
     data: res,
   };
 }
@@ -1211,9 +1244,9 @@ export async function rejectOrderRefundAction(
 }
 
 /**
- * Membatalkan pengajuan refund melalui `cancel_order_refund_atomic`.
+ * Membatalkan pengajuan refund yang masih menunggu persetujuan (`pending_approval`) melalui `cancel_order_refund_atomic`.
  * - Kasir hanya dapat membatalkan pengajuan `pending_approval` miliknya sendiri.
- * - Admin dapat membatalkan pengajuan `pending_approval` maupun `approved` yang belum dicairkan/dikirim Midtrans.
+ * - Admin hanya dapat membatalkan pengajuan `pending_approval` (keputusan `approved` bersifat final dan tidak dapat dibatalkan).
  */
 export async function cancelOrderRefundAction(
   rawInput: unknown,
@@ -1299,7 +1332,7 @@ export async function requestRefundEvidenceAction(
 }
 
 /**
- * Admin menyelesaikan fallback transfer bank manual untuk alokasi Midtrans yang pending/failed/reconciliation_required.
+ * Dinonaktifkan sesuai kebijakan Refund Tunai: jalur Fallback Transfer Bank pengganti Midtrans tidak lagi digunakan.
  */
 export async function completeRefundManualFallbackAction(
   rawInput: unknown,
@@ -1308,42 +1341,11 @@ export async function completeRefundManualFallbackAction(
   if (!adminActor.ok) {
     return { ok: false, message: adminActor.message };
   }
-
-  const parsed = completeRefundManualFallbackSchema.safeParse(rawInput);
-  if (!parsed.success) {
-    return {
-      ok: false,
-      message: firstZodError(parsed.error),
-      fieldErrors: fieldErrorsFrom(parsed.error),
-    };
-  }
-
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) {
-    return { ok: false, message: "Koneksi database tidak tersedia." };
-  }
-
-  const { data, error } = await supabase.rpc(
-    "complete_refund_manual_fallback_atomic",
-    {
-      p_refund_id: parsed.data.refundId,
-      p_allocation_id: parsed.data.allocationId ?? null,
-      p_payout_reference: parsed.data.payoutReference,
-      p_reason: parsed.data.reason,
-      p_idempotency_key: parsed.data.idempotencyKey ?? null,
-    },
-  );
-
-  if (error) {
-    return { ok: false, message: formatRefundRpcError(error.message) };
-  }
-
-  revalidateRefundRelatedPaths();
+  void rawInput;
   return {
-    ok: true,
+    ok: false,
     message:
-      "Pencairan refund dengan transfer bank manual pengganti berhasil diselesaikan.",
-    data: (data ?? {}) as Record<string, unknown>,
+      "Jalur transfer bank pengganti Midtrans sudah dinonaktifkan. Gunakan konfirmasi penyerahan uang tunai setelah pengajuan disetujui.",
   };
 }
 
@@ -1381,8 +1383,8 @@ export async function recordRefundCorrectionAction(
       p_actual_amount: parsed.data.actualAmount,
       p_reason: parsed.data.reason,
       p_create_supplemental_refund: parsed.data.createSupplementalRefund,
-      p_supplemental_method: parsed.data.supplementalMethod,
-      p_shift_id: parsed.data.shiftId ?? null,
+      p_supplemental_method: "cash",
+      p_shift_id: null,
       p_follow_up_notes: parsed.data.followUpNotes ?? null,
       p_idempotency_key: parsed.data.idempotencyKey,
     },
@@ -1401,34 +1403,25 @@ export async function recordRefundCorrectionAction(
 }
 
 /**
- * Menyimpan catatan tindak lanjut Admin terkait proses refund Midtrans (OPSIONAL).
+ * Mengonfirmasi penyerahan uang tunai fisik untuk refund yang sudah disetujui Admin (`confirm_cash_refund_handover_atomic`).
  *
- * Penting secara integritas & keamanan:
- * - Hanya Admin yang dapat menyimpan catatan ini.
- * - TIDAK mengirim catatan sebagai `gateway_refund_id`, TIDAK membuat ID palsu,
- *   dan TIDAK mengubah `payout_status` atau `status` menjadi `completed`.
- * - Jika konfirmasi gateway resmi benar-benar tersedia dengan `gatewayRefundId`,
- *   jalur backend tetap berada di `confirmMidtransRefundAction` (`confirm_midtrans_refund_atomic`).
+ * Aturan otorisasi & integritas:
+ * - Boleh dijalankan oleh Admin maupun Kasir aktif.
+ * - Refund wajib sudah berstatus `approved` dan bukan `replacement`.
+ * - Kasir wajib menggunakan shift aktif miliknya sendiri (`useOutOfShift` ditolak untuk Kasir).
+ * - Admin dapat memilih shift aktif tertentu atau `useOutOfShift` (kas di luar shift kasir).
+ * - Mencatat `payout_completed_by`, `payout_completed_at`, mutasi kas `cash_refund`,
+ *   dan menyelesaikan status refund & order secara atomik + idempoten.
  */
-export async function recordMidtransRefundConfirmationNoteAction(
+export async function confirmCashRefundHandoverAction(
   rawInput: unknown,
-): Promise<
-  RefundActionResult<{
-    refundId: string;
-    approvalStatus: string;
-    payoutStatus: string;
-    status: string;
-    savedNote: boolean;
-    recordedAt: string | null;
-    note: string | null;
-  }>
-> {
-  const adminActor = await getAdminActor();
-  if (!adminActor.ok) {
-    return { ok: false, message: adminActor.message };
+): Promise<RefundActionResult<Record<string, unknown>>> {
+  const actor = await getCashierActor();
+  if (!actor.ok) {
+    return { ok: false, message: actor.message };
   }
 
-  const parsed = recordMidtransRefundConfirmationNoteSchema.safeParse(rawInput);
+  const parsed = confirmCashRefundHandoverSchema.safeParse(rawInput);
   if (!parsed.success) {
     return {
       ok: false,
@@ -1437,154 +1430,54 @@ export async function recordMidtransRefundConfirmationNoteAction(
     };
   }
 
-  const adminClient = createSupabaseAdminClient();
-  if (!adminClient) {
-    return {
-      ok: false,
-      message: "Koneksi database admin (service_role) tidak tersedia.",
-    };
-  }
+  const input = parsed.data;
+  const isAdmin = actor.session.profile.role === "admin";
 
-  const { data: refundRow, error: fetchErr } = await adminClient
-    .from("refunds")
-    .select(
-      "id, refund_number, approval_status, payout_status, status, refund_method, payout_method, metadata",
-    )
-    .eq("id", parsed.data.refundId)
-    .maybeSingle<{
-      id: string;
-      refund_number: string;
-      approval_status: string;
-      payout_status: string;
-      status: string;
-      refund_method: string;
-      payout_method: string | null;
-      metadata: unknown;
-    }>();
-
-  if (fetchErr || !refundRow) {
-    return { ok: false, message: "Data pengajuan refund tidak ditemukan." };
-  }
-
-  if (refundRow.approval_status !== "approved") {
+  if (!isAdmin && input.useOutOfShift) {
     return {
       ok: false,
       message:
-        "Catatan konfirmasi Midtrans hanya dapat disimpan setelah pengajuan disetujui Admin.",
+        "Kasir wajib menggunakan saldo shift kasir aktif miliknya sendiri (tidak dapat memilih kas di luar shift).",
     };
   }
 
-  if (
-    refundRow.payout_status === "completed" ||
-    refundRow.status === "completed"
-  ) {
-    return {
-      ok: false,
-      message: "Pencairan refund ini sudah berstatus selesai.",
-    };
-  }
-
-  const { data: midtransAllocs } = await adminClient
-    .from("refund_payout_allocations")
-    .select("id")
-    .eq("refund_id", refundRow.id)
-    .eq("payout_method", "midtrans")
-    .limit(1);
-
-  const hasMidtransLeg =
-    ["midtrans", "mixed"].includes(refundRow.refund_method) ||
-    ["midtrans", "mixed"].includes(refundRow.payout_method ?? "") ||
-    (midtransAllocs?.length ?? 0) > 0;
-
-  if (!hasMidtransLeg) {
+  if (isAdmin && input.useOutOfShift && input.shiftId) {
     return {
       ok: false,
       message:
-        "Catatan konfirmasi Midtrans hanya berlaku untuk pengajuan dengan alokasi Midtrans.",
+        "Metode out_of_shift tidak dapat digabungkan dengan shift_id tertentu.",
     };
   }
 
-  const trimmedNote = (parsed.data.note ?? "").trim();
-  if (!trimmedNote) {
-    return {
-      ok: true,
-      message:
-        "Belum ada catatan baru yang disimpan. Status pencairan Midtrans tetap belum selesai hingga diproses resmi oleh gateway atau diselesaikan lewat Fallback Transfer Manual.",
-      data: {
-        refundId: refundRow.id,
-        approvalStatus: refundRow.approval_status,
-        payoutStatus: refundRow.payout_status,
-        status: refundRow.status,
-        savedNote: false,
-        recordedAt: null,
-        note: null,
-      },
-    };
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) {
+    return { ok: false, message: "Koneksi database tidak tersedia." };
   }
 
-  const recordedAt = new Date().toISOString();
-  const actorName =
-    adminActor.session.profile.full_name?.trim() ||
-    adminActor.session.profile.username ||
-    "Admin";
-
-  const nextMetadata = appendMidtransConfirmationNoteToMetadata(
-    refundRow.metadata,
+  const { data, error } = await supabase.rpc(
+    "confirm_cash_refund_handover_atomic",
     {
-      id: randomUUID(),
-      note: trimmedNote,
-      actorId: adminActor.session.user.id,
-      actorName,
-      recordedAt,
+      p_refund_id: input.refundId,
+      p_shift_id: isAdmin && input.useOutOfShift ? null : (input.shiftId ?? null),
+      p_use_out_of_shift: isAdmin ? Boolean(input.useOutOfShift) : false,
+      p_handover_notes: input.handoverNotes ?? null,
+      p_idempotency_key: input.idempotencyKey ?? null,
     },
   );
 
-  // Perbarui hanya kolom metadata; status pencairan, approval_status, dan gateway_refund_id TIDAK diubah.
-  const { error: updateErr } = await adminClient
-    .from("refunds")
-    .update({
-      metadata: nextMetadata,
-    })
-    .eq("id", refundRow.id)
-    .eq("approval_status", "approved")
-    .neq("payout_status", "completed");
-
-  if (updateErr) {
-    return {
-      ok: false,
-      message: `Gagal menyimpan catatan konfirmasi refund: ${updateErr.message}`,
-    };
+  if (error) {
+    return { ok: false, message: formatRefundRpcError(error.message) };
   }
 
-  await logAudit({
-    action: "order.refund_midtrans_note",
-    userId: adminActor.session.user.id,
-    username: adminActor.session.profile.username,
-    entity: "refund",
-    entityId: refundRow.id,
-    details: {
-      refund_id: refundRow.id,
-      refund_number: refundRow.refund_number,
-      payout_status: refundRow.payout_status,
-      note: trimmedNote,
-      marks_payout_completed: false,
-      gateway_refund_id_generated: false,
-    },
-  });
-
   revalidateRefundRelatedPaths();
+  const res = (data ?? {}) as Record<string, unknown>;
+  const isDuplicate = Boolean(res.is_duplicate);
+
   return {
     ok: true,
-    message:
-      "Catatan konfirmasi refund disimpan. Status pencairan tetap belum selesai hingga dikonfirmasi oleh gateway atau diselesaikan lewat Fallback Transfer Manual.",
-    data: {
-      refundId: refundRow.id,
-      approvalStatus: refundRow.approval_status,
-      payoutStatus: refundRow.payout_status,
-      status: refundRow.status,
-      savedNote: true,
-      recordedAt,
-      note: trimmedNote,
-    },
+    message: isDuplicate
+      ? `Penyerahan uang tunai untuk refund ${String(res.refund_number ?? "")} telah dicatat sebelumnya.`
+      : `Penyerahan uang tunai refund ${String(res.refund_number ?? "")} berhasil diselesaikan.`,
+    data: res,
   };
 }

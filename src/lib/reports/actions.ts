@@ -103,6 +103,8 @@ export async function getSalesReportAction(
   const { startDate, endDate } = parsed.data;
   const startIso = `${startDate}T00:00:00+07:00`;
   const endIso = `${endDate}T23:59:59.999+07:00`;
+  const startUtcIso = new Date(startIso).toISOString();
+  const endUtcIso = new Date(endIso).toISOString();
 
   // Query 1: Orders dalam rentang waktu (hanya pesanan penjualan standard, bukan replacement Rp 0)
   const ordersResult = await fetchPaginatedRows<RawOrderRow>((from, to) =>
@@ -125,17 +127,20 @@ export async function getSalesReportAction(
     };
   }
 
-  // Query 2: Refunds dalam rentang waktu (hanya yang completed)
+  // Query 2: Refunds selesai dalam rentang waktu berdasarkan payout_completed_at
+  // (fallback created_at hanya untuk baris historis sebelum kolom terisi)
   const refundsResult = await fetchPaginatedRows<RawRefundRow>((from, to) =>
     supabase
       .from("refunds")
       .select(
-        "id, refund_number, order_id, payment_id, amount, reason, refund_type, resolution_type, reason_category, approval_status, payout_status, refund_method, status, approved_at, created_at",
+        "id, refund_number, order_id, payment_id, amount, reason, refund_type, resolution_type, reason_category, approval_status, payout_status, refund_method, status, approved_at, payout_completed_at, created_at",
       )
       .neq("resolution_type", "replacement")
+      .eq("status", "completed")
       .eq("payout_status", "completed")
-      .gte("created_at", startIso)
-      .lte("created_at", endIso)
+      .or(
+        `and(payout_completed_at.gte.${startUtcIso},payout_completed_at.lte.${endUtcIso}),and(payout_completed_at.is.null,created_at.gte.${startUtcIso},created_at.lte.${endUtcIso})`,
+      )
       .range(from, to),
   );
 
@@ -422,17 +427,21 @@ export async function getRefundReportAction(
   const { startDate, endDate } = parsed.data;
   const startIso = `${startDate}T00:00:00+07:00`;
   const endIso = `${endDate}T23:59:59.999+07:00`;
+  const startUtcIso = new Date(startIso).toISOString();
+  const endUtcIso = new Date(endIso).toISOString();
 
   const refundsResult = await fetchPaginatedRows<RawRefundRow>((from, to) =>
     supabase
       .from("refunds")
       .select(
-        "id, refund_number, order_id, payment_id, amount, reason, refund_type, resolution_type, reason_category, approval_status, payout_status, refund_method, status, approved_at, created_at",
+        "id, refund_number, order_id, payment_id, amount, reason, refund_type, resolution_type, reason_category, approval_status, payout_status, refund_method, status, approved_at, payout_completed_at, created_at",
       )
       .neq("resolution_type", "replacement")
+      .eq("status", "completed")
       .eq("payout_status", "completed")
-      .gte("created_at", startIso)
-      .lte("created_at", endIso)
+      .or(
+        `and(payout_completed_at.gte.${startUtcIso},payout_completed_at.lte.${endUtcIso}),and(payout_completed_at.is.null,created_at.gte.${startUtcIso},created_at.lte.${endUtcIso})`,
+      )
       .range(from, to),
   );
 

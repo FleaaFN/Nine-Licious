@@ -59,6 +59,7 @@ export type RawRefundRow = {
   refund_method: string;
   status: string;
   approved_at: string | null;
+  payout_completed_at?: string | null;
   created_at: string;
 };
 
@@ -211,7 +212,8 @@ export function calculateSalesReport(
     const refundAmount = Math.round(Number(refund.amount) || 0);
     totalRefund += refundAmount;
 
-    const dateKey = toJakartaDateString(refund.created_at);
+    const effectiveTimestamp = refund.payout_completed_at || refund.created_at;
+    const dateKey = toJakartaDateString(effectiveTimestamp);
     const daily = dailyMap.get(dateKey) ?? {
       grossSales: 0,
       subtotal: 0,
@@ -551,13 +553,16 @@ export function calculateRefundReport(
       refundMethod: r.refund_method,
       status: r.status,
       approvedAt: r.approved_at,
+      payoutCompletedAt: r.payout_completed_at ?? null,
       createdAt: r.created_at,
     });
   }
 
-  refundItems.sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-  );
+  refundItems.sort((a, b) => {
+    const tA = new Date(a.payoutCompletedAt || a.createdAt).getTime();
+    const tB = new Date(b.payoutCompletedAt || b.createdAt).getTime();
+    return tB - tA;
+  });
 
   const refundsByMethod: RefundMethodBreakdown[] = Array.from(
     methodMap.values(),

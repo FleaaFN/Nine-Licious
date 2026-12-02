@@ -119,6 +119,7 @@ export type RefundReportItem = {
   refundMethod: string;
   status: string;
   approvedAt: string | null;
+  payoutCompletedAt?: string | null;
   createdAt: string;
 };
 

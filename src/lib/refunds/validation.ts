@@ -265,7 +265,7 @@ export const recordRefundCorrectionSchema = z
       .max(500, "Alasan koreksi maksimal 500 karakter."),
     createSupplementalRefund: z.boolean().optional().default(false),
     supplementalMethod: z
-      .enum(["cash", "transfer", "midtrans", "manual"])
+      .enum(["cash"])
       .optional()
       .default("cash"),
     shiftId: uuidSchema.optional().nullable(),

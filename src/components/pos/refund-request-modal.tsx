@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Banknote,
   CheckCircle2,
   ChefHat,
   Clock3,
@@ -147,14 +148,12 @@ function RefundRequestModalContent({
   const [reason, setReason] = useState("");
   const [chronology, setChronology] = useState("");
   const [receiptVerified, setReceiptVerified] = useState(false);
-  const [preferredMethod, setPreferredMethod] = useState<string>("auto");
   const [selectedItems, setSelectedItems] = useState<
     Record<string, SelectedItemState>
   >({});
 
   // Admin-only self-approval options
   const [autoApprove, setAutoApprove] = useState(false);
-  const [shiftId, setShiftId] = useState<string>("auto");
   const [splitAllocations, setSplitAllocations] = useState<
     Record<string, { amount: string; method: RefundPayoutMethod }>
   >({});
@@ -419,7 +418,7 @@ function RefundRequestModalContent({
           return {
             paymentId: p.id,
             amount: amt,
-            payoutMethod: entry?.method ?? p.suggestedPayoutMethod,
+            payoutMethod: "cash" as RefundPayoutMethod,
           };
         })
         .filter((x) => x.amount > 0);
@@ -446,14 +445,12 @@ function RefundRequestModalContent({
         chronology: chronology.trim(),
         items: chosenItems,
         preferredPayoutMethod:
-          preferredMethod === "auto"
-            ? null
-            : (preferredMethod as RefundPayoutMethod | "mixed"),
+          resolutionType === "replacement" ? null : "cash",
         receiptVerified: true,
         duplicatePaymentAmount: dupAmt,
         autoApprove: isAdmin ? autoApprove : false,
         payoutAllocations: customAllocations ?? null,
-        shiftId: isAdmin && autoApprove && shiftId !== "auto" ? shiftId : null,
+        shiftId: null,
         idempotencyKey,
       });
 
@@ -971,29 +968,16 @@ function RefundRequestModalContent({
             </div>
 
             {resolutionType !== "replacement" ? (
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">
-                  Preferensi Metode Pengembalian Dana
-                </Label>
-                <Select
-                  value={preferredMethod}
-                  onValueChange={setPreferredMethod}
-                >
-                  <SelectTrigger className="h-9 text-xs rounded-xl">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="auto">
-                      Otomatis Sesuai Pembayaran Asli (FIFO / Midtrans)
-                    </SelectItem>
-                    <SelectItem value="cash">Tunai (Cash Drawer)</SelectItem>
-                    <SelectItem value="transfer">
-                      Transfer Bank Manual
-                    </SelectItem>
-                    <SelectItem value="midtrans">Midtrans Gateway</SelectItem>
-                    <SelectItem value="manual">Manual</SelectItem>
-                  </SelectContent>
-                </Select>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-1 text-xs">
+                <p className="font-bold text-emerald-950 flex items-center gap-1.5">
+                  <Banknote className="size-3.5 text-emerald-800 shrink-0" />
+                  Metode Pengembalian Dana: Tunai (Cash)
+                </p>
+                <p className="text-[11px] text-emerald-900">
+                  Seluruh refund uang (termasuk transaksi awal Midtrans atau
+                  Split Bill) wajib diserahkan secara tunai setelah pengajuan
+                  disetujui Admin.
+                </p>
               </div>
             ) : null}
 
@@ -1070,39 +1054,25 @@ function RefundRequestModalContent({
                       htmlFor="admin-auto-approve"
                       className="text-xs font-bold cursor-pointer text-primary"
                     >
-                      Langsung Setujui &amp; Eksekusi Sekarang (Self-Approval Admin)
+                      Langsung Setujui Sekarang (Penyerahan Tunai Dilakukan
+                      Terpisah)
                     </label>
                   </div>
 
                   {autoApprove && resolutionType !== "replacement" ? (
                     <div className="space-y-2.5 pt-1">
-                      <div className="space-y-1">
-                        <Label className="text-[11px] font-semibold">
-                          Shift Kasir (untuk payout Tunai)
-                        </Label>
-                        <Select value={shiftId} onValueChange={setShiftId}>
-                          <SelectTrigger className="h-8 text-xs bg-background">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="auto">
-                              Otomatis (Shift aktif saya / out-of-shift)
-                            </SelectItem>
-                            {context.openShifts.map((sh) => (
-                              <SelectItem key={sh.id} value={sh.id}>
-                                {sh.cashierName} · Kas{" "}
-                                {formatRupiah(sh.expectedCash)}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
+                      <p className="rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-[11px] text-amber-950">
+                        Persetujuan tidak otomatis mengeluarkan kas. Setelah
+                        disetujui, konfirmasikan penyerahan uang tunai di panel
+                        Riwayat Refund saat uang benar-benar diberikan kepada
+                        pelanggan.
+                      </p>
 
                       {hasSplitBillPayments ? (
                         <div className="space-y-1.5">
                           <Label className="text-[11px] font-semibold">
-                            Alokasi Split Bill Kustom (opsional — kosongkan
-                            semua 0 untuk FIFO otomatis)
+                            Porsi Refund per Pembayaran Split Bill (opsional,
+                            kosongkan semua 0 untuk FIFO otomatis)
                           </Label>
                           <div className="space-y-1.5">
                             {context.payments.map((p) => {
@@ -1131,9 +1101,7 @@ function RefundRequestModalContent({
                                         setSplitAllocations((prev) => ({
                                           ...prev,
                                           [p.id]: {
-                                            method:
-                                              prev[p.id]?.method ??
-                                              p.suggestedPayoutMethod,
+                                            method: "cash",
                                             amount: e.target.value,
                                           },
                                         }))
@@ -1141,37 +1109,13 @@ function RefundRequestModalContent({
                                       className="h-7 text-xs font-mono"
                                     />
                                   </div>
-                                  <div className="col-span-3">
-                                    <Select
-                                      value={
-                                        entry?.method ?? p.suggestedPayoutMethod
-                                      }
-                                      onValueChange={(val) =>
-                                        setSplitAllocations((prev) => ({
-                                          ...prev,
-                                          [p.id]: {
-                                            amount: prev[p.id]?.amount ?? "0",
-                                            method: val as RefundPayoutMethod,
-                                          },
-                                        }))
-                                      }
+                                  <div className="col-span-3 flex justify-end">
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[10px] font-semibold bg-emerald-50 text-emerald-800 border-emerald-300"
                                     >
-                                      <SelectTrigger className="h-7 text-[11px]">
-                                        <SelectValue />
-                                      </SelectTrigger>
-                                      <SelectContent>
-                                        <SelectItem value="cash">cash</SelectItem>
-                                        <SelectItem value="transfer">
-                                          transfer
-                                        </SelectItem>
-                                        <SelectItem value="midtrans">
-                                          midtrans
-                                        </SelectItem>
-                                        <SelectItem value="manual">
-                                          manual
-                                        </SelectItem>
-                                      </SelectContent>
-                                    </Select>
+                                      Tunai
+                                    </Badge>
                                   </div>
                                 </div>
                               );
