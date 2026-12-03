@@ -87,6 +87,18 @@ function runTest(id, name, fn) {
   }
 }
 
+async function runAsyncTest(id, name, fn) {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`  [PASS] (${id}) ${name}`);
+  } catch (err) {
+    failed += 1;
+    console.error(`  [FAIL] (${id}) ${name}`);
+    console.error(err);
+  }
+}
+
 const refundCalcs = loadTsModule("src/lib/refunds/calculations.ts");
 const refundHistory = loadTsModule("src/lib/refunds/history.ts");
 const refundTypes = loadTsModule("src/lib/refunds/types.ts");
@@ -104,6 +116,9 @@ const exportActionsSrc = readUtf8("src/lib/export/actions.ts");
 const shiftsActionsSrc = readUtf8("src/lib/shifts/actions.ts");
 const adminShiftManagerSrc = readUtf8(
   "src/components/admin/shifts/admin-shift-manager.tsx",
+);
+const transactionHistorySrc = readUtf8(
+  "src/components/admin/transactions/transaction-history.tsx",
 );
 const requestModalSrc = readUtf8("src/components/pos/refund-request-modal.tsx");
 const panelSrc = readUtf8("src/components/refunds/refund-management-panel.tsx");
@@ -1352,6 +1367,162 @@ runTest(30, "[Audit #12] Semua jalur refund lama tetap fail-closed di SQL dan Se
   assert.match(actionsSrc, /completeRefundManualFallbackAction[\s\S]{0,500}sudah dinonaktifkan/);
   assert.match(paymentsActionsSrc, /processOrderRefundAction[\s\S]{0,500}telah dinonaktifkan/);
   assert.match(paymentsActionsSrc, /confirmMidtransRefundAction[\s\S]{0,500}telah dinonaktifkan/);
+});
+
+runTest(31, "[Handover Fix #1] Kasir tanpa shift aktif ditolak di simulator, UI block, dan SQL", () => {
+  const sim = new CashOnlyRefundSimulator();
+  sim.seedOrder({ id: "ord-kns", paidTotal: 52900 });
+  sim.requestRefund({ id: "r-kns", orderId: "ord-kns", amount: 52900, requesterId: "kasir-1" });
+  sim.approveRefund({ id: "r-kns", actorRole: "admin", actorId: "admin-1" });
+
+  assert.throws(
+    () =>
+      sim.confirmCashHandover({
+        refundId: "r-kns",
+        actorRole: "kasir",
+        actorId: "kasir-1",
+      }),
+    /shift aktif yang terbuka/i,
+  );
+  assert.match(panelSrc, /Anda belum memiliki shift kasir aktif\./);
+  assert.match(r6Sql, /Kasir harus memiliki shift aktif yang terbuka\./);
+});
+
+runTest(32, "[Handover Fix #2] Refund belum disetujui dan refund sudah completed ditolak untuk pencairan ulang", () => {
+  const sim = new CashOnlyRefundSimulator();
+  sim.seedShift({ id: "sh-adm", cashierId: "admin-1", expectedCash: 400000 });
+  sim.seedOrder({ id: "ord-pending", paidTotal: 52900 });
+  sim.requestRefund({
+    id: "r-pending",
+    orderId: "ord-pending",
+    amount: 52900,
+    requesterId: "kasir-1",
+  });
+
+  // Belum disetujui (pending_approval) wajib ditolak
+  assert.throws(
+    () =>
+      sim.confirmCashHandover({
+        refundId: "r-pending",
+        actorRole: "admin",
+        actorId: "admin-1",
+        shiftId: "sh-adm",
+      }),
+    /belum disetujui Admin/i,
+  );
+
+  // Setelah disetujui & selesai diserahkan, percobaan pencairan ulang dengan key baru ditolak
+  sim.approveRefund({ id: "r-pending", actorRole: "admin", actorId: "admin-1" });
+  sim.confirmCashHandover({
+    refundId: "r-pending",
+    actorRole: "admin",
+    actorId: "admin-1",
+    shiftId: "sh-adm",
+    idempotencyKey: "handover-done-once",
+  });
+  assert.throws(
+    () =>
+      sim.confirmCashHandover({
+        refundId: "r-pending",
+        actorRole: "admin",
+        actorId: "admin-1",
+        shiftId: "sh-adm",
+        idempotencyKey: "handover-second-attempt",
+      }),
+    /sudah dikonfirmasi sebelumnya/i,
+  );
+  assert.equal(sim.shifts.get("sh-adm").expectedCash, 347100);
+});
+
+await runAsyncTest(33, "[Handover Fix #3] UI form auto-scroll, swap tombol footer, double-click lock, loading & error state", async () => {
+  assert.match(panelSrc, /actionSectionRef\.current\?\.scrollIntoView/);
+  assert.match(panelSrc, /scrollBodyRef\.current\.scrollTop\s*=\s*scrollBodyRef\.current\.scrollHeight/);
+  assert.match(panelSrc, /submitLockRef\.current \|\| busy/);
+  assert.match(panelSrc, /actionMode !== "view" \?/);
+  assert.match(panelSrc, /Memproses Penyerahan\.\.\./);
+  assert.match(panelSrc, /actionError \?/);
+  assert.match(panelSrc, /role="alert"/);
+  assert.match(panelSrc, /await onMutated\(detail\.id\)/);
+  assert.match(panelSrc, /catch \(err\)/);
+  assert.match(transactionHistorySrc, /refreshNonce/);
+
+  // Simulasi handler UI: error tidak mengunci tombol, double click ditolak selama in-flight, sukses me-refresh UI
+  let busy = false;
+  let lock = false;
+  let actionError = null;
+  let actionMode = "handover_cash";
+  let toastErr = null;
+  let toastOk = null;
+  let refreshedIds = [];
+  let calls = 0;
+
+  async function simulateSubmit(actionImpl) {
+    if (lock || busy) return "blocked-double-click";
+    lock = true;
+    busy = true;
+    actionError = null;
+    try {
+      calls += 1;
+      const res = await actionImpl();
+      if (!res.ok) {
+        actionError = res.message;
+        toastErr = res.message;
+      } else {
+        toastOk = res.message;
+        actionMode = "view";
+        refreshedIds.push("refund-001");
+      }
+      return "done";
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Error";
+      actionError = msg;
+      toastErr = msg;
+      return "caught";
+    } finally {
+      lock = false;
+      busy = false;
+    }
+  }
+
+  // Kasus 8 & 9a: RPC error ditampilkan dengan jelas & tombol kembali terbuka (tidak terkunci)
+  await simulateSubmit(async () => ({
+    ok: false,
+    message: "Admin tidak diperbolehkan memilih shift kasir lain.",
+  }));
+  assert.equal(actionError, "Admin tidak diperbolehkan memilih shift kasir lain.");
+  assert.equal(toastErr, actionError);
+  assert.equal(busy, false);
+  assert.equal(lock, false);
+  assert.equal(actionMode, "handover_cash");
+
+  // Kasus 8 & 9b: Exception async tertangkap dan tombol tetap terbuka
+  await simulateSubmit(async () => {
+    throw new Error("Koneksi ke server terputus");
+  });
+  assert.equal(actionError, "Koneksi ke server terputus");
+  assert.equal(busy, false);
+  assert.equal(lock, false);
+
+  // Kasus double click + Kasus 10: sukses memperbarui status & menutup actionMode
+  let releasePending;
+  const firstPending = simulateSubmit(
+    () =>
+      new Promise((resolve) => {
+        releasePending = () => resolve({ ok: true, message: "Penyerahan tunai selesai." });
+      }),
+  );
+  const blockedSecond = await simulateSubmit(async () => ({ ok: true, message: "should-not-run" }));
+  assert.equal(blockedSecond, "blocked-double-click");
+  assert.equal(busy, true);
+  releasePending();
+  await firstPending;
+  assert.equal(calls, 3);
+  assert.equal(busy, false);
+  assert.equal(lock, false);
+  assert.equal(actionError, null);
+  assert.equal(actionMode, "view");
+  assert.equal(toastOk, "Penyerahan tunai selesai.");
+  assert.deepEqual(refreshedIds, ["refund-001"]);
 });
 
 console.log("\n===============================================================================");

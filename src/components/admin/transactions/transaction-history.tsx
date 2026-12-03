@@ -157,6 +157,7 @@ export function TransactionHistory({
   const [cashierId, setCashierId] = useState<string>("all");
   const [currentPage, setCurrentPage] = useState<number>(initialData.page || 1);
   const [pageSize, setPageSize] = useState<number>(initialData.pageSize || 20);
+  const [refreshNonce, setRefreshNonce] = useState(0);
 
   // Refs for tracking lifecycle and race conditions
   const isFirstMount = useRef(true);
@@ -234,6 +235,7 @@ export function TransactionHistory({
     cashierId,
     currentPage,
     pageSize,
+    refreshNonce,
   ]);
 
   const handleApplyPreset = (preset: "all" | "today" | "7d" | "30d" | "custom") => {
@@ -389,6 +391,7 @@ export function TransactionHistory({
           initialFocusRefundId={focusRefundId}
           onMutated={() => {
             setCurrentPage(1);
+            setRefreshNonce((v) => v + 1);
           }}
         />
       ) : (

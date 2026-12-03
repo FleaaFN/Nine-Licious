@@ -1409,7 +1409,7 @@ export async function recordRefundCorrectionAction(
  * - Boleh dijalankan oleh Admin maupun Kasir aktif.
  * - Refund wajib sudah berstatus `approved` dan bukan `replacement`.
  * - Kasir wajib menggunakan shift aktif miliknya sendiri (`useOutOfShift` ditolak untuk Kasir).
- * - Admin dapat memilih shift aktif tertentu atau `useOutOfShift` (kas di luar shift kasir).
+ * - Admin hanya dapat memilih shift aktif miliknya sendiri atau `useOutOfShift` (kas di luar shift kasir).
  * - Mencatat `payout_completed_by`, `payout_completed_at`, mutasi kas `cash_refund`,
  *   dan menyelesaikan status refund & order secara atomik + idempoten.
  */

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Ban,
@@ -193,6 +193,11 @@ function getTimelineDotClass(tone: RefundStatusHistoryTone): string {
 
 function sanitizeFile(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "evidence";
+}
+
+function createActionIdempotencyKey(prefix: string, refundId: string): string {
+  const randomSuffix = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${refundId}-${Date.now()}-${randomSuffix}`;
 }
 
 function RefundStatusStack({ item }: { item: RefundListItem }) {
@@ -910,7 +915,7 @@ export function RefundManagementPanel({
             isAdmin={isAdmin}
             currentUserId={currentUserId}
             onClose={() => setIsDetailOpen(false)}
-            onMutated={(id) => void handleAfterMutation(id)}
+            onMutated={handleAfterMutation}
           />
         </DialogContent>
       </Dialog>
@@ -931,9 +936,13 @@ function RefundDetailDialogBody({
   isAdmin: boolean;
   currentUserId?: string;
   onClose: () => void;
-  onMutated: (refundId?: string) => void;
+  onMutated: (refundId?: string) => Promise<void> | void;
 }) {
   const [busy, setBusy] = useState(false);
+  const submitLockRef = useRef(false);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const actionSectionRef = useRef<HTMLDivElement | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Admin approval & cash handover state
   const [approvalNotes, setApprovalNotes] = useState("");
@@ -963,6 +972,21 @@ function RefundDetailDialogBody({
   );
   const [actualAmt, setActualAmt] = useState("");
   const [createSupp, setCreateSupp] = useState(false);
+
+  useEffect(() => {
+    if (actionMode === "view" && !actionError) return;
+    if (typeof window === "undefined") return;
+    const raf = window.requestAnimationFrame(() => {
+      if (scrollBodyRef.current) {
+        scrollBodyRef.current.scrollTop = scrollBodyRef.current.scrollHeight;
+      }
+      actionSectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [actionMode, actionError]);
 
   if (isLoading || !detail) {
     return (
@@ -1085,58 +1109,82 @@ function RefundDetailDialogBody({
     }
   };
 
+  const openActionMode = (
+    mode:
+      | "approve"
+      | "reject"
+      | "cancel"
+      | "request_evidence"
+      | "handover_cash"
+      | "correct",
+  ) => {
+    setActionError(null);
+    if (mode === "handover_cash") {
+      setHandoverIdempotencyKey(createActionIdempotencyKey("handover", detail.id));
+    }
+    setActionMode(mode);
+  };
+
+  const handleActionFailure = (message: string) => {
+    setActionError(message);
+    toast.error(message);
+  };
+
   const runAction = async () => {
+    if (submitLockRef.current || busy) return;
+    submitLockRef.current = true;
     setBusy(true);
+    setActionError(null);
     try {
       if (actionMode === "approve") {
         const res = await approveOrderRefundAction({
           refundId: detail.id,
           shiftId: null,
           approvalNotes: approvalNotes.trim() || null,
-          idempotencyKey: `apr-${detail.id}-${Date.now()}`,
+          idempotencyKey: createActionIdempotencyKey("apr", detail.id),
         });
-        if (!res.ok) toast.error(res.message);
+        if (!res.ok) handleActionFailure(res.message);
         else {
           toast.success(res.message);
           setActionMode("view");
-          onMutated(detail.id);
+          await onMutated(detail.id);
         }
       } else if (actionMode === "reject") {
         const res = await rejectOrderRefundAction({
           refundId: detail.id,
           rejectionReason: reasonInput.trim(),
         });
-        if (!res.ok) toast.error(res.message);
+        if (!res.ok) handleActionFailure(res.message);
         else {
           toast.success(res.message);
           setActionMode("view");
-          onMutated(detail.id);
+          await onMutated(detail.id);
         }
       } else if (actionMode === "cancel") {
         const res = await cancelOrderRefundAction({
           refundId: detail.id,
           cancellationReason: reasonInput.trim(),
         });
-        if (!res.ok) toast.error(res.message);
+        if (!res.ok) handleActionFailure(res.message);
         else {
           toast.success(res.message);
           setActionMode("view");
-          onMutated(detail.id);
+          await onMutated(detail.id);
         }
       } else if (actionMode === "request_evidence") {
         const res = await requestRefundEvidenceAction({
           refundId: detail.id,
           note: reasonInput.trim(),
         });
-        if (!res.ok) toast.error(res.message);
+        if (!res.ok) handleActionFailure(res.message);
         else {
           toast.success(res.message);
           setActionMode("view");
-          onMutated(detail.id);
+          await onMutated(detail.id);
         }
       } else if (actionMode === "handover_cash") {
         if (handoverBlockReason) {
-          toast.error(handoverBlockReason);
+          handleActionFailure(handoverBlockReason);
           return;
         }
         const useOutOfShift =
@@ -1148,14 +1196,15 @@ function RefundDetailDialogBody({
           handoverNotes: handoverNotes.trim() || null,
           idempotencyKey:
             handoverIdempotencyKey ||
-            `handover-${detail.id}-${Date.now()}`,
+            createActionIdempotencyKey("handover", detail.id),
         });
-        if (!res.ok) toast.error(res.message);
+        if (!res.ok) handleActionFailure(res.message);
         else {
           toast.success(res.message);
           setHandoverNotes("");
+          setHandoverIdempotencyKey("");
           setActionMode("view");
-          onMutated(detail.id);
+          await onMutated(detail.id);
         }
       } else if (actionMode === "correct") {
         const res = await recordRefundCorrectionAction({
@@ -1166,16 +1215,23 @@ function RefundDetailDialogBody({
           createSupplementalRefund: createSupp,
           supplementalMethod: "cash",
           shiftId: null,
-          idempotencyKey: `corr-${detail.id}-${Date.now()}`,
+          idempotencyKey: createActionIdempotencyKey("corr", detail.id),
         });
-        if (!res.ok) toast.error(res.message);
+        if (!res.ok) handleActionFailure(res.message);
         else {
           toast.success(res.message);
           setActionMode("view");
-          onMutated(detail.id);
+          await onMutated(detail.id);
         }
       }
+    } catch (err) {
+      const fallbackMessage =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message
+          : "Terjadi kesalahan saat memproses tindakan refund. Silakan coba lagi.";
+      handleActionFailure(fallbackMessage);
     } finally {
+      submitLockRef.current = false;
       setBusy(false);
     }
   };
@@ -1431,7 +1487,10 @@ function RefundDetailDialogBody({
         </div>
       </DialogHeader>
 
-      <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5 text-xs">
+      <div
+        ref={scrollBodyRef}
+        className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5 text-xs"
+      >
         {renderAdminDecisionCallout()}
 
         {/* Ringkasan Informasi Order, Komplain & Pembukuan */}
@@ -1784,7 +1843,10 @@ function RefundDetailDialogBody({
         {actionMode !== "view" ? (
           <>
             <Separator />
-            <div className="rounded-xl border border-primary/30 bg-primary/5 p-3.5 space-y-3">
+            <div
+              ref={actionSectionRef}
+              className="rounded-xl border border-primary/30 bg-primary/5 p-3.5 space-y-3"
+            >
               {actionMode === "approve" ? (
                 <>
                   <p className="font-bold text-primary">
@@ -1839,7 +1901,11 @@ function RefundDetailDialogBody({
                       </Label>
                       <Select
                         value={effectiveHandoverSource}
-                        onValueChange={setHandoverSource}
+                        disabled={busy}
+                        onValueChange={(value) => {
+                          setActionError(null);
+                          setHandoverSource(value);
+                        }}
                       >
                         <SelectTrigger className="h-8 text-xs bg-background">
                           <SelectValue placeholder="Pilih sumber kas..." />
@@ -1877,7 +1943,10 @@ function RefundDetailDialogBody({
                   ) : null}
 
                   {handoverBlockReason ? (
-                    <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-900">
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-900"
+                    >
                       {handoverBlockReason}
                     </div>
                   ) : null}
@@ -1892,7 +1961,11 @@ function RefundDetailDialogBody({
                     <Textarea
                       id="cash-handover-notes"
                       value={handoverNotes}
-                      onChange={(e) => setHandoverNotes(e.target.value)}
+                      disabled={busy}
+                      onChange={(e) => {
+                        setActionError(null);
+                        setHandoverNotes(e.target.value);
+                      }}
                       placeholder="Tambahkan keterangan penyerahan uang tunai kepada pelanggan..."
                       maxLength={500}
                       className="text-xs bg-background min-h-[68px]"
@@ -1977,35 +2050,22 @@ function RefundDetailDialogBody({
                 </div>
               ) : null}
 
-              <div className="flex justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => setActionMode("view")}
-                  className="h-8 rounded-xl text-xs"
+              {actionError ? (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-900 flex items-start gap-2"
                 >
-                  Batal Aksi
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={
-                    busy ||
-                    (actionMode === "handover_cash" &&
-                      Boolean(handoverBlockReason))
-                  }
-                  onClick={() => void runAction()}
-                  className="h-8 rounded-xl text-xs gap-1.5"
-                >
-                  {busy ? (
-                    <Loader2 className="size-3.5 animate-spin" />
-                  ) : null}
-                  {actionMode === "handover_cash"
-                    ? "Konfirmasi Uang Sudah Diserahkan"
-                    : "Simpan Keputusan"}
-                </Button>
+                  <AlertTriangle className="size-3.5 shrink-0 text-rose-700 mt-0.5" />
+                  <span>{actionError}</span>
+                </div>
+              ) : null}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                <span>
+                  {busy
+                    ? "Sedang memproses ke database..."
+                    : "Periksa kembali data di atas, lalu tekan tombol konfirmasi di footer."}
+                </span>
               </div>
             </div>
           </>
@@ -2014,91 +2074,131 @@ function RefundDetailDialogBody({
 
       <DialogFooter className="p-4 border-t bg-muted/20 shrink-0 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          {isAdmin && detail.approvalStatus === "pending_approval" ? (
+          {actionMode !== "view" ? (
             <>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => setActionMode("approve")}
-                className="h-8 rounded-xl text-xs gap-1 bg-emerald-700 hover:bg-emerald-800 text-white"
-              >
-                <ShieldCheck className="size-3.5" />
-                Setujui
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                onClick={() => setActionMode("reject")}
-                className="h-8 rounded-xl text-xs gap-1"
-              >
-                <XCircle className="size-3.5" />
-                Tolak
-              </Button>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setActionMode("request_evidence")}
-                className="h-8 rounded-xl text-xs gap-1"
+                disabled={busy}
+                onClick={() => {
+                  setActionError(null);
+                  setActionMode("view");
+                }}
+                className="h-8 rounded-xl text-xs"
               >
-                <FileWarning className="size-3.5" />
-                Minta Bukti
+                Batal Aksi
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={
+                  busy ||
+                  (actionMode === "handover_cash" &&
+                    Boolean(handoverBlockReason))
+                }
+                onClick={() => void runAction()}
+                className="h-8 rounded-xl text-xs gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white"
+              >
+                {busy ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : actionMode === "handover_cash" ? (
+                  <Banknote className="size-3.5" />
+                ) : null}
+                {busy
+                  ? actionMode === "handover_cash"
+                    ? "Memproses Penyerahan..."
+                    : "Menyimpan..."
+                  : actionMode === "handover_cash"
+                    ? "Konfirmasi Uang Sudah Diserahkan"
+                    : "Simpan Keputusan"}
               </Button>
             </>
-          ) : null}
+          ) : (
+            <>
+              {isAdmin && detail.approvalStatus === "pending_approval" ? (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => openActionMode("approve")}
+                    className="h-8 rounded-xl text-xs gap-1 bg-emerald-700 hover:bg-emerald-800 text-white"
+                  >
+                    <ShieldCheck className="size-3.5" />
+                    Setujui
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => openActionMode("reject")}
+                    className="h-8 rounded-xl text-xs gap-1"
+                  >
+                    <XCircle className="size-3.5" />
+                    Tolak
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => openActionMode("request_evidence")}
+                    className="h-8 rounded-xl text-xs gap-1"
+                  >
+                    <FileWarning className="size-3.5" />
+                    Minta Bukti
+                  </Button>
+                </>
+              ) : null}
 
-          {canConfirmCashHandover ? (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => {
-                setHandoverIdempotencyKey(
-                  `handover-${detail.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                );
-                setActionMode("handover_cash");
-              }}
-              className="h-8 rounded-xl text-xs gap-1 bg-emerald-700 hover:bg-emerald-800 text-white"
-            >
-              <Banknote className="size-3.5" />
-              Konfirmasi Penyerahan Tunai
-            </Button>
-          ) : null}
+              {canConfirmCashHandover ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => openActionMode("handover_cash")}
+                  className="h-8 rounded-xl text-xs gap-1 bg-emerald-700 hover:bg-emerald-800 text-white"
+                >
+                  <Banknote className="size-3.5" />
+                  Konfirmasi Penyerahan Tunai
+                </Button>
+              ) : null}
 
-          {isAdmin &&
-          detail.approvalStatus === "approved" &&
-          detail.payoutStatus === "completed" &&
-          detail.resolutionType !== "replacement" ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setActionMode("correct")}
-              className="h-8 rounded-xl text-xs gap-1"
-            >
-              <Wrench className="size-3.5" />
-              Koreksi Nominal
-            </Button>
-          ) : null}
+              {isAdmin &&
+              detail.approvalStatus === "approved" &&
+              detail.payoutStatus === "completed" &&
+              detail.resolutionType !== "replacement" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => openActionMode("correct")}
+                  className="h-8 rounded-xl text-xs gap-1"
+                >
+                  <Wrench className="size-3.5" />
+                  Koreksi Nominal
+                </Button>
+              ) : null}
 
-          {canKasirCancelOwn || canAdminCancel ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setActionMode("cancel")}
-              className="h-8 rounded-xl text-xs gap-1 text-destructive border-destructive/30"
-            >
-              <Ban className="size-3.5" />
-              Batalkan Pengajuan
-            </Button>
-          ) : null}
+              {canKasirCancelOwn || canAdminCancel ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => openActionMode("cancel")}
+                  className="h-8 rounded-xl text-xs gap-1 text-destructive border-destructive/30"
+                >
+                  <Ban className="size-3.5" />
+                  Batalkan Pengajuan
+                </Button>
+              ) : null}
+            </>
+          )}
         </div>
 
         <Button
           type="button"
           variant="outline"
           size="sm"
+          disabled={busy}
           onClick={onClose}
           className="h-8 rounded-xl text-xs"
         >
