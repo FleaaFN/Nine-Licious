@@ -51,10 +51,11 @@ export default async function AdminTransactionsPage() {
   }
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 space-y-4">
+    <div className="flex flex-col flex-1 min-h-0 space-y-3 sm:space-y-4">
       <PageHeader
         title="Riwayat Transaksi & Audit"
         description="Pencarian riwayat pesanan, audit rincian pembayaran & split bill, penelusuran refund, dan rekonsiliasi laci shift kasir."
+        className="[&_p]:max-w-3xl"
       />
 
       <TransactionHistory

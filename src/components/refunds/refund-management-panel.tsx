@@ -421,125 +421,135 @@ export function RefundManagementPanel({
     <div className="space-y-4">
       {/* KPI Ringkas */}
       {isAdmin ? (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <Card className="rounded-2xl border-amber-200 bg-amber-50/40">
-            <CardHeader className="p-3.5 pb-1.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <Card className="h-full rounded-2xl border-amber-200 bg-amber-50/40 shadow-2xs">
+            <CardHeader className="p-4 flex h-full flex-col justify-between gap-2">
               <CardDescription className="text-xs font-semibold text-amber-900">
                 Menunggu Persetujuan
               </CardDescription>
-              <CardTitle className="text-xl font-bold font-mono text-amber-800">
+              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-amber-800">
                 {summary.pendingApprovalCount}
               </CardTitle>
             </CardHeader>
           </Card>
-          <Card className="rounded-2xl border-sky-200 bg-sky-50/50">
-            <CardHeader className="p-3.5 pb-1.5">
+          <Card className="h-full rounded-2xl border-sky-200 bg-sky-50/50 shadow-2xs">
+            <CardHeader className="p-4 flex h-full flex-col justify-between gap-2">
               <CardDescription className="text-xs font-semibold text-sky-900">
                 Menunggu Penyerahan Tunai
               </CardDescription>
-              <CardTitle className="text-xl font-bold font-mono text-sky-900">
+              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-sky-900">
                 {summary.cashHandoverPendingCount}
               </CardTitle>
             </CardHeader>
           </Card>
-          <Card className="rounded-2xl border-primary/20 bg-primary/5">
-            <CardHeader className="p-3.5 pb-1.5">
+          <Card className="h-full rounded-2xl border-primary/20 bg-primary/5 shadow-2xs">
+            <CardHeader className="p-4 flex h-full flex-col justify-between gap-2">
               <CardDescription className="text-xs font-semibold text-primary">
                 Replacement Aktif
               </CardDescription>
-              <CardTitle className="text-xl font-bold font-mono text-primary">
+              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-primary">
                 {summary.replacementActiveCount}
               </CardTitle>
             </CardHeader>
           </Card>
-          <Card className="rounded-2xl">
-            <CardHeader className="p-3.5 pb-1.5">
-              <CardDescription className="text-xs font-medium">
+          <Card className="h-full rounded-2xl shadow-2xs">
+            <CardHeader className="p-4 flex h-full flex-col justify-between gap-2">
+              <CardDescription className="text-xs font-medium text-muted-foreground">
                 Refund Finansial Selesai
               </CardDescription>
-              <CardTitle className="text-xl font-bold font-mono text-rose-700">
+              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-rose-700">
                 {formatRupiah(summary.completedFinancialTotal)}
               </CardTitle>
             </CardHeader>
           </Card>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          <Card className="rounded-2xl">
-            <CardHeader className="p-3.5 pb-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
+          <Card className="h-full rounded-2xl shadow-2xs">
+            <CardHeader className="p-4 flex h-full flex-col justify-between gap-1.5">
               <CardDescription className="text-xs font-semibold text-foreground/80">
                 Total Pengajuan
               </CardDescription>
-              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-foreground">
-                {summary.totalCount}
-              </CardTitle>
-              <p className="text-[11px] text-muted-foreground">
-                Semua pengajuan refund
-              </p>
+              <div className="space-y-0.5">
+                <CardTitle className="text-2xl font-bold font-mono tabular-nums text-foreground">
+                  {summary.totalCount}
+                </CardTitle>
+                <p className="text-[11px] text-muted-foreground">
+                  Semua pengajuan refund
+                </p>
+              </div>
             </CardHeader>
           </Card>
-          <Card className="rounded-2xl border-amber-300 bg-amber-50/60">
-            <CardHeader className="p-3.5 pb-2">
+          <Card className="h-full rounded-2xl border-amber-300 bg-amber-50/60 shadow-2xs">
+            <CardHeader className="p-4 flex h-full flex-col justify-between gap-1.5">
               <CardDescription className="text-xs font-semibold text-amber-900">
                 Menunggu Persetujuan
               </CardDescription>
-              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-amber-900">
-                {summary.pendingApprovalCount}
-              </CardTitle>
-              <p className="text-[11px] text-amber-900/80">
-                Menunggu tinjauan Admin
-              </p>
+              <div className="space-y-0.5">
+                <CardTitle className="text-2xl font-bold font-mono tabular-nums text-amber-900">
+                  {summary.pendingApprovalCount}
+                </CardTitle>
+                <p className="text-[11px] text-amber-900/80">
+                  Menunggu tinjauan Admin
+                </p>
+              </div>
             </CardHeader>
           </Card>
-          <Card className="rounded-2xl border-emerald-300 bg-emerald-50/60">
-            <CardHeader className="p-3.5 pb-2">
+          <Card className="h-full rounded-2xl border-emerald-300 bg-emerald-50/60 shadow-2xs">
+            <CardHeader className="p-4 flex h-full flex-col justify-between gap-1.5">
               <CardDescription className="text-xs font-semibold text-emerald-900">
                 Disetujui
               </CardDescription>
-              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-emerald-900">
-                {summary.approvedCount}
-              </CardTitle>
-              <p className="text-[11px] text-emerald-900/85">
-                {summary.cashHandoverPendingCount > 0
-                  ? `${summary.cashHandoverPendingCount} menunggu penyerahan tunai`
-                  : "Keputusan disetujui Admin"}
-              </p>
+              <div className="space-y-0.5">
+                <CardTitle className="text-2xl font-bold font-mono tabular-nums text-emerald-900">
+                  {summary.approvedCount}
+                </CardTitle>
+                <p className="text-[11px] text-emerald-900/85">
+                  {summary.cashHandoverPendingCount > 0
+                    ? `${summary.cashHandoverPendingCount} menunggu penyerahan tunai`
+                    : "Keputusan disetujui Admin"}
+                </p>
+              </div>
             </CardHeader>
           </Card>
-          <Card className="rounded-2xl border-rose-300 bg-rose-50/60">
-            <CardHeader className="p-3.5 pb-2">
+          <Card className="h-full rounded-2xl border-rose-300 bg-rose-50/60 shadow-2xs">
+            <CardHeader className="p-4 flex h-full flex-col justify-between gap-1.5">
               <CardDescription className="text-xs font-semibold text-rose-900">
                 Ditolak
               </CardDescription>
-              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-rose-900">
-                {summary.rejectedCount}
-              </CardTitle>
-              <p className="text-[11px] text-rose-900/85">
-                Buka detail untuk alasan
-              </p>
+              <div className="space-y-0.5">
+                <CardTitle className="text-2xl font-bold font-mono tabular-nums text-rose-900">
+                  {summary.rejectedCount}
+                </CardTitle>
+                <p className="text-[11px] text-rose-900/85">
+                  Buka detail untuk alasan
+                </p>
+              </div>
             </CardHeader>
           </Card>
-          <Card className="rounded-2xl border-primary/30 bg-primary/5 col-span-2 sm:col-span-1">
-            <CardHeader className="p-3.5 pb-2">
+          <Card className="h-full rounded-2xl border-primary/30 bg-primary/5 col-span-2 sm:col-span-1 shadow-2xs">
+            <CardHeader className="p-4 flex h-full flex-col justify-between gap-1.5">
               <CardDescription className="text-xs font-semibold text-primary">
                 Refund Selesai
               </CardDescription>
-              <CardTitle className="text-2xl font-bold font-mono tabular-nums text-primary">
-                {summary.completedCount}
-              </CardTitle>
-              <p className="text-[11px] font-mono text-primary/90">
-                {formatRupiah(summary.completedFinancialTotal)}
-              </p>
+              <div className="space-y-0.5">
+                <CardTitle className="text-2xl font-bold font-mono tabular-nums text-primary">
+                  {summary.completedCount}
+                </CardTitle>
+                <p className="text-[11px] font-mono tabular-nums text-primary/90">
+                  {formatRupiah(summary.completedFinancialTotal)}
+                </p>
+              </div>
             </CardHeader>
           </Card>
         </div>
       )}
 
       {/* Filter Bar */}
-      <Card className="rounded-2xl">
-        <CardHeader className="p-4 pb-3 border-b space-y-3">
+      <Card className="rounded-2xl shadow-2xs overflow-hidden">
+        <CardHeader className="p-4 border-b space-y-3">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-            <div className="relative flex-1 max-w-md">
+            <div className="relative flex-1 w-full lg:max-w-md">
               <label htmlFor="refund-history-search" className="sr-only">
                 Cari nomor refund, order, nomor antrean, pengaju, atau alasan
               </label>
@@ -549,7 +559,7 @@ export function RefundManagementPanel({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Cari no. refund, order, antrean, kasir, atau alasan..."
-                className="pl-9 h-9 text-xs rounded-xl"
+                className="pl-9 h-9 text-xs rounded-xl bg-background"
               />
             </div>
 
@@ -558,7 +568,7 @@ export function RefundManagementPanel({
                 value={resolutionFilter}
                 onValueChange={setResolutionFilter}
               >
-                <SelectTrigger className="h-9 w-44 text-xs rounded-xl">
+                <SelectTrigger className="h-9 w-full sm:w-48 text-xs rounded-xl bg-background">
                   <SelectValue placeholder="Jenis Penyelesaian" />
                 </SelectTrigger>
                 <SelectContent>
@@ -786,30 +796,42 @@ export function RefundManagementPanel({
               </div>
 
               {/* Tampilan Tabel Desktop */}
-              <div className="hidden md:block overflow-x-auto">
+              <div className="hidden md:block w-full overflow-x-auto">
                 <Table>
                   <TableHeader>
-                    <TableRow className="text-xs bg-muted/30">
-                      <TableHead>Nomor &amp; Waktu</TableHead>
-                      <TableHead>Order &amp; Antrean</TableHead>
-                      <TableHead>Jenis &amp; Alasan</TableHead>
-                      <TableHead className="text-right">Nominal</TableHead>
-                      <TableHead>Status &amp; Keputusan Admin</TableHead>
-                      <TableHead className="text-right">Aksi</TableHead>
+                    <TableRow className="text-xs bg-muted/30 hover:bg-muted/30">
+                      <TableHead className="pl-4 py-3 whitespace-nowrap">
+                        Nomor &amp; Waktu
+                      </TableHead>
+                      <TableHead className="py-3 whitespace-nowrap">
+                        Order &amp; Antrean
+                      </TableHead>
+                      <TableHead className="py-3 min-w-[220px]">
+                        Jenis &amp; Alasan
+                      </TableHead>
+                      <TableHead className="py-3 text-right whitespace-nowrap">
+                        Nominal
+                      </TableHead>
+                      <TableHead className="py-3 min-w-[190px]">
+                        Status &amp; Keputusan Admin
+                      </TableHead>
+                      <TableHead className="pr-4 py-3 text-right whitespace-nowrap">
+                        Aksi
+                      </TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody className="text-xs">
                     {items.map((item) => (
                       <TableRow key={item.id} className="hover:bg-muted/20">
-                        <TableCell className="whitespace-nowrap align-top">
+                        <TableCell className="pl-4 py-3 whitespace-nowrap align-top">
                           <p className="font-mono font-bold text-foreground">
                             {item.refundNumber}
                           </p>
-                          <p className="text-[11px] text-muted-foreground">
+                          <p className="text-[11px] text-muted-foreground tabular-nums mt-0.5">
                             {formatDateTimeWib(item.createdAt)}
                           </p>
                         </TableCell>
-                        <TableCell className="whitespace-nowrap align-top">
+                        <TableCell className="py-3 whitespace-nowrap align-top">
                           <div className="flex items-center gap-1.5">
                             {item.queueNumber ? (
                               <span className="rounded-md bg-primary px-1.5 py-0.5 font-display text-[11px] font-bold tabular-nums text-primary-foreground">
@@ -824,8 +846,8 @@ export function RefundManagementPanel({
                             Kasir: {item.requesterName}
                           </p>
                         </TableCell>
-                        <TableCell className="max-w-xs align-top">
-                          <div className="flex flex-wrap items-center gap-1 mb-0.5">
+                        <TableCell className="py-3 max-w-[340px] whitespace-normal align-top">
+                          <div className="flex flex-wrap items-center gap-1 mb-1">
                             <Badge variant="outline" className="text-[10px]">
                               {REFUND_RESOLUTION_LABELS[item.resolutionType]}
                             </Badge>
@@ -848,7 +870,7 @@ export function RefundManagementPanel({
                             ) : null}
                           </div>
                           <p
-                            className="truncate text-foreground"
+                            className="line-clamp-2 break-words text-foreground leading-relaxed"
                             title={item.reason}
                           >
                             {item.reason}
@@ -856,14 +878,14 @@ export function RefundManagementPanel({
                           {item.approvalStatus === "rejected" &&
                           item.rejectionReason ? (
                             <p
-                              className="mt-1 truncate text-[11px] font-semibold text-rose-800"
+                              className="mt-1 line-clamp-2 break-words text-[11px] font-semibold text-rose-800"
                               title={item.rejectionReason}
                             >
                               Alasan ditolak: {item.rejectionReason}
                             </p>
                           ) : null}
                         </TableCell>
-                        <TableCell className="text-right font-mono font-bold whitespace-nowrap align-top">
+                        <TableCell className="py-3 text-right font-mono font-bold tabular-nums whitespace-nowrap align-top">
                           {item.resolutionType === "replacement" ? (
                             <span className="text-primary">Rp 0 (KDS)</span>
                           ) : (
@@ -872,10 +894,10 @@ export function RefundManagementPanel({
                             </span>
                           )}
                         </TableCell>
-                        <TableCell className="align-top">
+                        <TableCell className="py-3 whitespace-normal align-top">
                           <RefundStatusStack item={item} />
                         </TableCell>
-                        <TableCell className="text-right whitespace-nowrap align-top">
+                        <TableCell className="pr-4 py-3 text-right whitespace-nowrap align-top">
                           <Button
                             type="button"
                             variant={
@@ -907,7 +929,7 @@ export function RefundManagementPanel({
 
       {/* Dialog Detail & Tindakan Refund */}
       <Dialog open={isDetailOpen} onOpenChange={setIsDetailOpen}>
-        <DialogContent className="w-[min(100%-1.5rem,900px)] sm:max-w-[900px] max-h-[92vh] flex flex-col p-0 gap-0 overflow-hidden rounded-2xl">
+        <DialogContent className="w-[min(100%-1rem,940px)] sm:w-[min(100%-2rem,940px)] sm:max-w-[940px] max-h-[90vh] flex flex-col p-0 gap-0 overflow-hidden rounded-2xl">
           <RefundDetailDialogBody
             key={`${detailData?.id ?? "loading"}-${detailRevision}`}
             isLoading={isDetailLoading}
@@ -1441,12 +1463,12 @@ function RefundDetailDialogBody({
 
   return (
     <>
-      <DialogHeader className="p-4 sm:p-5 border-b bg-muted/20 shrink-0 text-left pr-12">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
+      <DialogHeader className="px-4 py-3.5 sm:px-6 sm:py-4 border-b bg-muted/20 shrink-0 text-left pr-14 sm:pr-16">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1">
             <DialogTitle className="text-base sm:text-lg font-bold flex flex-wrap items-center gap-2">
               <RotateCcw className="size-5 text-primary shrink-0" />
-              <span>
+              <span className="font-mono tracking-tight">
                 {detail.refundNumber} · Order #{detail.orderNumber}
               </span>
               {detail.queueNumber ? (
@@ -1455,12 +1477,12 @@ function RefundDetailDialogBody({
                 </span>
               ) : null}
             </DialogTitle>
-            <DialogDescription className="text-xs">
+            <DialogDescription className="text-xs leading-relaxed">
               Diajukan oleh {detail.requesterName} (@{detail.requesterUsername}) pada{" "}
               {formatDateTimeWib(detail.createdAt)}
             </DialogDescription>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             <Badge
               variant="outline"
               className={`text-[11px] font-semibold ${getApprovalBadgeClass(detail.approvalStatus)}`}
@@ -1489,163 +1511,201 @@ function RefundDetailDialogBody({
 
       <div
         ref={scrollBodyRef}
-        className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5 text-xs"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5 pb-8 space-y-5 text-xs"
       >
         {renderAdminDecisionCallout()}
 
         {/* Ringkasan Informasi Order, Komplain & Pembukuan */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div className="rounded-xl border p-3.5 space-y-1.5 bg-muted/20">
-            <p className="font-bold text-foreground">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          <div className="rounded-xl border p-4 space-y-2.5 bg-muted/20 h-full">
+            <p className="font-bold text-foreground border-b border-border/60 pb-2">
               Informasi Order &amp; Komplain
             </p>
-            <p>
-              <span className="text-muted-foreground">Pesanan:</span>{" "}
-              <strong className="font-mono">#{detail.orderNumber}</strong>
-              {detail.queueNumber ? ` · Antrean ${detail.queueNumber}` : ""} ·{" "}
-              {detail.orderType === "dine_in"
-                ? detail.tableName
-                  ? `Dine-in (Meja ${detail.tableName})`
-                  : "Dine-in"
-                : "Takeaway"}
-            </p>
-            <p>
-              <span className="text-muted-foreground">Status Pembayaran Order:</span>{" "}
-              <strong>
-                {ORDER_PAYMENT_STATUS_LABELS[detail.orderPaymentStatus] ??
-                  detail.orderPaymentStatus}
-              </strong>
-            </p>
-            <p>
-              <span className="text-muted-foreground">Jenis Pengajuan:</span>{" "}
-              <strong>{REFUND_RESOLUTION_LABELS[detail.resolutionType]}</strong>
-            </p>
-            <p>
-              <span className="text-muted-foreground">
-                Metode Pengembalian:
-              </span>{" "}
-              <strong>
-                {detail.resolutionType === "replacement"
-                  ? "Penggantian Menu (KDS)"
-                  : "Tunai (Cash)"}
-              </strong>
-            </p>
-            {detail.payoutCompletedAt ? (
-              <p>
-                <span className="text-muted-foreground">
-                  Diserahkan Tunai Pada:
-                </span>{" "}
-                <strong>{formatDateTimeWib(detail.payoutCompletedAt)}</strong>
-                {detail.payoutCompletedByName
-                  ? ` · Oleh ${detail.payoutCompletedByName}`
-                  : ""}
-              </p>
-            ) : null}
-            <p>
-              <span className="text-muted-foreground">Kategori:</span>{" "}
-              {REFUND_REASON_CATEGORY_LABELS[detail.reasonCategory]}
-            </p>
-            <p>
-              <span className="text-muted-foreground">Alasan:</span>{" "}
-              {detail.reason}
-            </p>
-            <p>
-              <span className="text-muted-foreground">Kronologi:</span>{" "}
-              {detail.chronology || "-"}
-            </p>
+            <dl className="space-y-2 leading-relaxed">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <dt className="text-muted-foreground">Pesanan:</dt>
+                <dd className="font-medium text-right text-foreground">
+                  <strong className="font-mono">#{detail.orderNumber}</strong>
+                  {detail.queueNumber ? ` · Antrean ${detail.queueNumber}` : ""} ·{" "}
+                  {detail.orderType === "dine_in"
+                    ? detail.tableName
+                      ? `Dine-in (Meja ${detail.tableName})`
+                      : "Dine-in"
+                    : "Takeaway"}
+                </dd>
+              </div>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <dt className="text-muted-foreground">
+                  Status Pembayaran Order:
+                </dt>
+                <dd>
+                  <strong>
+                    {ORDER_PAYMENT_STATUS_LABELS[detail.orderPaymentStatus] ??
+                      detail.orderPaymentStatus}
+                  </strong>
+                </dd>
+              </div>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <dt className="text-muted-foreground">Jenis Pengajuan:</dt>
+                <dd>
+                  <strong>{REFUND_RESOLUTION_LABELS[detail.resolutionType]}</strong>
+                </dd>
+              </div>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <dt className="text-muted-foreground">
+                  Metode Pengembalian:
+                </dt>
+                <dd>
+                  <strong>
+                    {detail.resolutionType === "replacement"
+                      ? "Penggantian Menu (KDS)"
+                      : "Tunai (Cash)"}
+                  </strong>
+                </dd>
+              </div>
+              {detail.payoutCompletedAt ? (
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                  <dt className="text-muted-foreground">
+                    Diserahkan Tunai Pada:
+                  </dt>
+                  <dd className="text-right tabular-nums">
+                    <strong>{formatDateTimeWib(detail.payoutCompletedAt)}</strong>
+                    {detail.payoutCompletedByName
+                      ? ` · Oleh ${detail.payoutCompletedByName}`
+                      : ""}
+                  </dd>
+                </div>
+              ) : null}
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <dt className="text-muted-foreground">Kategori:</dt>
+                <dd className="font-medium text-right text-foreground">
+                  {REFUND_REASON_CATEGORY_LABELS[detail.reasonCategory]}
+                </dd>
+              </div>
+              <div className="pt-1 border-t border-border/50 space-y-1">
+                <dt className="text-muted-foreground">Alasan:</dt>
+                <dd className="text-foreground break-words font-medium">
+                  {detail.reason}
+                </dd>
+              </div>
+              <div className="space-y-1">
+                <dt className="text-muted-foreground">Kronologi:</dt>
+                <dd className="text-foreground break-words">
+                  {detail.chronology || "-"}
+                </dd>
+              </div>
+            </dl>
           </div>
 
-          <div className="rounded-xl border p-3.5 space-y-1.5 bg-muted/20 font-mono">
-            <p className="font-sans font-bold text-foreground">
+          <div className="rounded-xl border p-4 space-y-2.5 bg-muted/20 h-full">
+            <p className="font-bold text-foreground border-b border-border/60 pb-2">
               Komponen Pembukuan &amp; Nilai
             </p>
-            <div className="flex justify-between">
-              <span className="font-sans text-muted-foreground">
+            <div className="flex items-baseline justify-between gap-3 pb-2 border-b border-border/50">
+              <span className="font-medium text-muted-foreground">
                 Total Pengajuan Refund
               </span>
-              <strong className="text-sm text-rose-700">
+              <strong className="font-mono text-base tabular-nums text-rose-700 whitespace-nowrap">
                 {detail.resolutionType === "replacement"
                   ? "Rp 0 (Replacement)"
                   : formatRupiah(detail.amount)}
               </strong>
             </div>
-            <div className="flex justify-between text-[11px]">
-              <span className="font-sans text-muted-foreground">
-                Total Dibayar Order
-              </span>
-              <span>{formatRupiah(detail.orderPaidTotal)}</span>
-            </div>
-            <div className="flex justify-between text-[11px]">
-              <span className="font-sans text-muted-foreground">
-                Total Sudah Direfund (Order)
-              </span>
-              <span>{formatRupiah(detail.orderRefundedTotal)}</span>
-            </div>
-            <div className="flex justify-between text-[11px]">
-              <span className="font-sans text-muted-foreground">
-                Service &amp; Pajak Dikembalikan
-              </span>
-              <span>
-                {formatRupiah(detail.serviceChargeAmount + detail.taxAmount)}
-              </span>
-            </div>
-            <div className="flex justify-between text-[11px]">
-              <span className="font-sans text-muted-foreground">
-                Ref Service + Pajak (Pembukuan)
-              </span>
-              <span>
-                {formatRupiah(
-                  detail.referenceServiceChargeAmount + detail.referenceTaxAmount,
-                )}
-              </span>
-            </div>
-            {detail.replacementOrderNumber ? (
-              <div className="flex justify-between text-[11px] text-primary">
-                <span className="font-sans">Tiket Replacement KDS</span>
-                <strong>{detail.replacementOrderNumber}</strong>
+            <div className="space-y-2">
+              <div className="flex items-baseline justify-between gap-3 text-xs">
+                <span className="text-muted-foreground">
+                  Total Dibayar Order
+                </span>
+                <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                  {formatRupiah(detail.orderPaidTotal)}
+                </span>
               </div>
-            ) : null}
+              <div className="flex items-baseline justify-between gap-3 text-xs">
+                <span className="text-muted-foreground">
+                  Total Sudah Direfund (Order)
+                </span>
+                <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                  {formatRupiah(detail.orderRefundedTotal)}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-3 text-xs">
+                <span className="text-muted-foreground">
+                  Service &amp; Pajak Dikembalikan
+                </span>
+                <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                  {formatRupiah(detail.serviceChargeAmount + detail.taxAmount)}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-3 text-xs">
+                <span className="text-muted-foreground">
+                  Ref Service + Pajak (Pembukuan)
+                </span>
+                <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
+                  {formatRupiah(
+                    detail.referenceServiceChargeAmount + detail.referenceTaxAmount,
+                  )}
+                </span>
+              </div>
+              {detail.replacementOrderNumber ? (
+                <div className="flex items-baseline justify-between gap-3 pt-1.5 border-t border-border/50 text-xs text-primary">
+                  <span className="font-medium">Tiket Replacement KDS</span>
+                  <strong className="font-mono tabular-nums whitespace-nowrap">
+                    {detail.replacementOrderNumber}
+                  </strong>
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
 
         {/* Item Breakdown */}
         {detail.items.length > 0 ? (
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <p className="font-bold text-foreground">Item yang Diajukan</p>
-            <div className="border rounded-xl overflow-x-auto">
+            <div className="border rounded-xl overflow-x-auto bg-background">
               <Table>
                 <TableHeader>
-                  <TableRow className="text-[11px] bg-muted/30">
-                    <TableHead>Menu</TableHead>
-                    <TableHead className="text-center">Qty</TableHead>
-                    <TableHead className="text-center">Kompensasi</TableHead>
-                    <TableHead>Stok</TableHead>
-                    <TableHead className="text-right">Nominal</TableHead>
+                  <TableRow className="text-[11px] bg-muted/30 hover:bg-muted/30">
+                    <TableHead className="pl-3.5 py-2.5 min-w-[160px]">
+                      Menu
+                    </TableHead>
+                    <TableHead className="py-2.5 text-center whitespace-nowrap">
+                      Qty
+                    </TableHead>
+                    <TableHead className="py-2.5 text-center whitespace-nowrap">
+                      Kompensasi
+                    </TableHead>
+                    <TableHead className="py-2.5 min-w-[150px]">Stok</TableHead>
+                    <TableHead className="pr-3.5 py-2.5 text-right whitespace-nowrap">
+                      Nominal
+                    </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody className="text-xs">
                   {detail.items.map((it) => (
-                    <TableRow key={it.id}>
-                      <TableCell>
-                        <p className="font-semibold">{it.productName}</p>
+                    <TableRow key={it.id} className="hover:bg-muted/15">
+                      <TableCell className="pl-3.5 py-2.5 whitespace-normal align-top">
+                        <p className="font-semibold text-foreground">
+                          {it.productName}
+                        </p>
                         {it.reason ? (
-                          <p className="text-[11px] text-muted-foreground">
+                          <p className="text-[11px] text-muted-foreground mt-0.5 break-words">
                             Catatan: {it.reason}
                           </p>
                         ) : null}
                       </TableCell>
-                      <TableCell className="text-center font-mono">
+                      <TableCell className="py-2.5 text-center font-mono tabular-nums whitespace-nowrap align-top">
                         {it.quantity}
                       </TableCell>
-                      <TableCell className="text-center">
+                      <TableCell className="py-2.5 text-center whitespace-nowrap align-top">
                         <Badge variant="outline" className="text-[10px]">
                           {it.compensationPercentage}% ({it.compensationSeverity})
                         </Badge>
                       </TableCell>
-                      <TableCell className="text-[11px] text-muted-foreground">
+                      <TableCell className="py-2.5 text-[11px] text-muted-foreground whitespace-normal align-top">
                         {INVENTORY_ACTION_LABELS[it.inventoryAction]}
                       </TableCell>
-                      <TableCell className="text-right font-mono font-bold">
+                      <TableCell className="pr-3.5 py-2.5 text-right font-mono font-bold tabular-nums whitespace-nowrap align-top">
                         {formatRupiah(it.refundAmount)}
                       </TableCell>
                     </TableRow>
@@ -1658,32 +1718,37 @@ function RefundDetailDialogBody({
 
         {/* Split Bill Payout Allocations */}
         {detail.allocations.length > 0 ? (
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <p className="font-bold text-foreground flex items-center gap-1.5">
-              <Banknote className="size-3.5 text-primary" />
+              <Banknote className="size-3.5 text-primary shrink-0" />
               Alokasi Pengembalian Dana Tunai
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div
+              className={cn(
+                "grid grid-cols-1 gap-2.5",
+                detail.allocations.length > 1 ? "sm:grid-cols-2" : "",
+              )}
+            >
               {detail.allocations.map((al) => (
                 <div
                   key={al.id}
-                  className="rounded-xl border p-2.5 flex items-center justify-between gap-2"
+                  className="rounded-xl border bg-muted/15 p-3.5 flex flex-wrap items-center justify-between gap-3"
                 >
-                  <div className="min-w-0">
-                    <p className="font-bold uppercase">
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-bold uppercase tracking-tight text-foreground">
                       {al.payoutMethod === "cash" ? "Tunai" : al.payoutMethod}{" "}
-                      <span className="text-muted-foreground font-normal">
+                      <span className="text-muted-foreground font-normal normal-case tracking-normal">
                         (Asal bayar: {al.paymentSource ?? al.paymentMethod ?? "-"})
                       </span>
                     </p>
-                    <p className="text-[11px] text-muted-foreground font-mono truncate">
+                    <p className="text-[11px] text-muted-foreground font-mono tabular-nums">
                       {al.payoutCompletedAt
                         ? `Diserahkan ${formatDateTimeWib(al.payoutCompletedAt)}`
                         : "Menunggu penyerahan tunai"}
                     </p>
                   </div>
-                  <div className="text-right shrink-0 space-y-0.5">
-                    <p className="font-mono font-bold">
+                  <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1.5 shrink-0 ml-auto">
+                    <p className="font-mono text-sm font-bold tabular-nums text-foreground">
                       {formatRupiah(al.amount)}
                     </p>
                     <Badge
@@ -1700,15 +1765,15 @@ function RefundDetailDialogBody({
         ) : null}
 
         {/* Bukti Komplain */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="font-bold text-foreground flex items-center gap-1.5">
-              <FileImage className="size-3.5 text-primary" />
+              <FileImage className="size-3.5 text-primary shrink-0" />
               Bukti Foto &amp; Video ({detail.evidence.length})
             </p>
             {canUploadEvidence ? (
-              <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold hover:bg-muted">
-                <Upload className="size-3" />
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border bg-background px-3 py-1.5 text-[11px] font-semibold hover:bg-muted transition-colors">
+                <Upload className="size-3.5" />
                 Unggah Bukti
                 <input
                   type="file"
@@ -1726,30 +1791,38 @@ function RefundDetailDialogBody({
               Belum ada lampiran bukti foto/video.
             </p>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div
+              className={cn(
+                "grid grid-cols-1 gap-3",
+                detail.evidence.length > 1 ? "sm:grid-cols-2" : "",
+              )}
+            >
               {detail.evidence.map((ev) => (
                 <div
                   key={ev.id}
-                  className="rounded-xl border overflow-hidden bg-muted/20 p-2 space-y-1.5"
+                  className={cn(
+                    "rounded-xl border overflow-hidden bg-muted/20 p-2.5 space-y-2",
+                    detail.evidence.length === 1 ? "max-w-md" : "",
+                  )}
                 >
                   {ev.signedUrl ? (
                     ev.evidenceKind === "video" ? (
                       <video
                         src={ev.signedUrl}
                         controls
-                        className="w-full max-h-48 rounded-lg bg-black"
+                        className="w-full max-h-52 rounded-lg bg-black"
                       />
                     ) : (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={ev.signedUrl}
                         alt={ev.fileName}
-                        className="w-full max-h-48 object-cover rounded-lg"
+                        className="w-full max-h-52 object-cover rounded-lg border bg-background"
                       />
                     )
                   ) : null}
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[11px] font-medium truncate">
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <p className="text-[11px] font-medium truncate text-foreground">
                       {ev.fileName}
                     </p>
                     {ev.signedUrl ? (
@@ -1771,9 +1844,9 @@ function RefundDetailDialogBody({
         </div>
 
         {/* Riwayat Perubahan Status */}
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           <p className="font-bold text-foreground flex items-center gap-1.5">
-            <History className="size-3.5 text-primary" />
+            <History className="size-3.5 text-primary shrink-0" />
             Riwayat Perubahan Status ({detail.statusHistory.length})
           </p>
           {detail.statusHistory.length === 0 ? (
@@ -1781,7 +1854,7 @@ function RefundDetailDialogBody({
               Belum ada catatan riwayat perubahan status.
             </p>
           ) : (
-            <ol className="space-y-2.5 border-l-2 border-border ml-2 pl-4">
+            <ol className="space-y-3 border-l-2 border-border ml-2.5 pl-4">
               {detail.statusHistory.map((ev) => (
                 <li key={ev.id} className="relative">
                   <span
@@ -1791,13 +1864,13 @@ function RefundDetailDialogBody({
                     )}
                     aria-hidden="true"
                   />
-                  <div className="flex flex-wrap items-center justify-between gap-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="font-semibold text-foreground">{ev.title}</p>
-                    <span className="text-[11px] text-muted-foreground font-mono">
+                    <span className="text-[11px] text-muted-foreground font-mono tabular-nums">
                       {formatDateTimeWib(ev.occurredAt)}
                     </span>
                   </div>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">
+                  <p className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed break-words">
                     {ev.description}
                   </p>
                   {ev.actorName ? (
@@ -1845,7 +1918,7 @@ function RefundDetailDialogBody({
             <Separator />
             <div
               ref={actionSectionRef}
-              className="rounded-xl border border-primary/30 bg-primary/5 p-3.5 space-y-3"
+              className="rounded-xl border border-primary/30 bg-primary/5 p-4 space-y-3"
             >
               {actionMode === "approve" ? (
                 <>
@@ -1853,12 +1926,14 @@ function RefundDetailDialogBody({
                     Konfirmasi Persetujuan Admin
                   </p>
                   {detail.resolutionType !== "replacement" ? (
-                    <p className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-950">
+                    <p className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-950 leading-relaxed">
                       Persetujuan akan meneruskan instruksi KDS bila masih ada
                       item aktif di dapur. Uang tunai sebesar{" "}
-                      <strong>{formatRupiah(detail.amount)}</strong> TIDAK
-                      langsung dipotong dan wajib dikonfirmasi secara terpisah
-                      saat uang tunai diserahkan kepada pelanggan.
+                      <strong className="font-mono tabular-nums">
+                        {formatRupiah(detail.amount)}
+                      </strong>{" "}
+                      TIDAK langsung dipotong dan wajib dikonfirmasi secara
+                      terpisah saat uang tunai diserahkan kepada pelanggan.
                     </p>
                   ) : null}
                   <div className="space-y-1">
@@ -1869,33 +1944,33 @@ function RefundDetailDialogBody({
                       value={approvalNotes}
                       onChange={(e) => setApprovalNotes(e.target.value)}
                       placeholder="Catatan internal persetujuan..."
-                      className="h-8 text-xs bg-background"
+                      className="h-9 text-xs bg-background rounded-xl"
                     />
                   </div>
                 </>
               ) : null}
 
               {actionMode === "handover_cash" ? (
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   <p className="font-bold text-emerald-900 flex items-center gap-1.5">
                     <Banknote className="size-4 text-emerald-700 shrink-0" />
                     Konfirmasi Penyerahan Uang Tunai kepada Pelanggan
                   </p>
-                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-950 space-y-1">
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-[11px] text-emerald-950 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span>Metode Pengembalian</span>
                       <strong className="uppercase">Tunai (Cash)</strong>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span>Nominal Uang Diserahkan</span>
-                      <strong className="font-mono text-sm">
+                      <strong className="font-mono text-sm tabular-nums">
                         {formatRupiah(detail.amount)}
                       </strong>
                     </div>
                   </div>
 
                   {isAdmin ? (
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <Label className="text-[11px] font-semibold">
                         Sumber Kas Pengeluaran Tunai *
                       </Label>
@@ -1907,7 +1982,7 @@ function RefundDetailDialogBody({
                           setHandoverSource(value);
                         }}
                       >
-                        <SelectTrigger className="h-8 text-xs bg-background">
+                        <SelectTrigger className="h-9 w-full text-xs bg-background rounded-xl">
                           <SelectValue placeholder="Pilih sumber kas..." />
                         </SelectTrigger>
                         <SelectContent>
@@ -1923,7 +1998,7 @@ function RefundDetailDialogBody({
                         </SelectContent>
                       </Select>
                       {ownOpenShifts.length === 0 ? (
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-[11px] text-muted-foreground leading-relaxed">
                           Anda tidak memiliki shift terbuka sendiri; pengeluaran
                           menggunakan metode out_of_shift tanpa mengubah saldo
                           laci kasir lain.
@@ -1931,11 +2006,11 @@ function RefundDetailDialogBody({
                       ) : null}
                     </div>
                   ) : myOpenShift ? (
-                    <div className="rounded-lg border bg-background px-3 py-2 text-[11px] space-y-0.5">
+                    <div className="rounded-lg border bg-background px-3.5 py-2.5 text-[11px] space-y-0.5">
                       <p className="font-semibold text-foreground">
                         Sumber Kas: Shift Aktif Anda ({myOpenShift.cashierName})
                       </p>
-                      <p className="text-muted-foreground font-mono">
+                      <p className="text-muted-foreground font-mono tabular-nums">
                         Saldo Kas Laci Tersedia:{" "}
                         {formatRupiah(myOpenShift.expectedCash)}
                       </p>
@@ -1951,7 +2026,7 @@ function RefundDetailDialogBody({
                     </div>
                   ) : null}
 
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <Label
                       htmlFor="cash-handover-notes"
                       className="text-[11px] font-semibold"
@@ -1968,7 +2043,7 @@ function RefundDetailDialogBody({
                       }}
                       placeholder="Tambahkan keterangan penyerahan uang tunai kepada pelanggan..."
                       maxLength={500}
-                      className="text-xs bg-background min-h-[68px]"
+                      className="text-xs bg-background min-h-[72px] rounded-xl"
                     />
                   </div>
                 </div>
@@ -2072,8 +2147,8 @@ function RefundDetailDialogBody({
         ) : null}
       </div>
 
-      <DialogFooter className="p-4 border-t bg-muted/20 shrink-0 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <DialogFooter className="mx-0 mb-0 px-4 py-3 sm:px-6 sm:py-3.5 border-t bg-muted/20 shrink-0 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           {actionMode !== "view" ? (
             <>
               <Button
@@ -2085,7 +2160,7 @@ function RefundDetailDialogBody({
                   setActionError(null);
                   setActionMode("view");
                 }}
-                className="h-8 rounded-xl text-xs"
+                className="h-9 rounded-xl text-xs"
               >
                 Batal Aksi
               </Button>
@@ -2098,7 +2173,7 @@ function RefundDetailDialogBody({
                     Boolean(handoverBlockReason))
                 }
                 onClick={() => void runAction()}
-                className="h-8 rounded-xl text-xs gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white"
+                className="h-9 rounded-xl text-xs gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white"
               >
                 {busy ? (
                   <Loader2 className="size-3.5 animate-spin" />
@@ -2122,7 +2197,7 @@ function RefundDetailDialogBody({
                     type="button"
                     size="sm"
                     onClick={() => openActionMode("approve")}
-                    className="h-8 rounded-xl text-xs gap-1 bg-emerald-700 hover:bg-emerald-800 text-white"
+                    className="h-9 rounded-xl text-xs gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white"
                   >
                     <ShieldCheck className="size-3.5" />
                     Setujui
@@ -2132,7 +2207,7 @@ function RefundDetailDialogBody({
                     variant="destructive"
                     size="sm"
                     onClick={() => openActionMode("reject")}
-                    className="h-8 rounded-xl text-xs gap-1"
+                    className="h-9 rounded-xl text-xs gap-1.5"
                   >
                     <XCircle className="size-3.5" />
                     Tolak
@@ -2142,7 +2217,7 @@ function RefundDetailDialogBody({
                     variant="outline"
                     size="sm"
                     onClick={() => openActionMode("request_evidence")}
-                    className="h-8 rounded-xl text-xs gap-1"
+                    className="h-9 rounded-xl text-xs gap-1.5"
                   >
                     <FileWarning className="size-3.5" />
                     Minta Bukti
@@ -2155,7 +2230,7 @@ function RefundDetailDialogBody({
                   type="button"
                   size="sm"
                   onClick={() => openActionMode("handover_cash")}
-                  className="h-8 rounded-xl text-xs gap-1 bg-emerald-700 hover:bg-emerald-800 text-white"
+                  className="h-9 rounded-xl text-xs gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white"
                 >
                   <Banknote className="size-3.5" />
                   Konfirmasi Penyerahan Tunai
@@ -2171,7 +2246,7 @@ function RefundDetailDialogBody({
                   variant="outline"
                   size="sm"
                   onClick={() => openActionMode("correct")}
-                  className="h-8 rounded-xl text-xs gap-1"
+                  className="h-9 rounded-xl text-xs gap-1.5"
                 >
                   <Wrench className="size-3.5" />
                   Koreksi Nominal
@@ -2184,7 +2259,7 @@ function RefundDetailDialogBody({
                   variant="outline"
                   size="sm"
                   onClick={() => openActionMode("cancel")}
-                  className="h-8 rounded-xl text-xs gap-1 text-destructive border-destructive/30"
+                  className="h-9 rounded-xl text-xs gap-1.5 text-destructive border-destructive/30"
                 >
                   <Ban className="size-3.5" />
                   Batalkan Pengajuan
@@ -2200,7 +2275,7 @@ function RefundDetailDialogBody({
           size="sm"
           disabled={busy}
           onClick={onClose}
-          className="h-8 rounded-xl text-xs"
+          className="h-9 rounded-xl text-xs w-full sm:w-auto"
         >
           Tutup
         </Button>

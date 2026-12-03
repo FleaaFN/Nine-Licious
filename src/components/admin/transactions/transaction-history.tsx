@@ -355,13 +355,19 @@ export function TransactionHistory({
     currentPage > 1;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex rounded-xl border bg-muted/40 p-0.5">
+    <div className="space-y-4 sm:space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          className="inline-flex w-full sm:w-auto rounded-xl border bg-muted/40 p-1 gap-1"
+          role="tablist"
+          aria-label="Tampilan Riwayat Transaksi dan Antrean Refund"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={viewMode === "transactions"}
             onClick={() => setViewMode("transactions")}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`flex-1 sm:flex-initial justify-center rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer min-h-[36px] ${
               viewMode === "transactions"
                 ? "bg-background text-foreground shadow-2xs"
                 : "text-muted-foreground hover:text-foreground"
@@ -371,14 +377,16 @@ export function TransactionHistory({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={viewMode === "refunds"}
             onClick={() => setViewMode("refunds")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer min-h-[36px] ${
               viewMode === "refunds"
                 ? "bg-background text-foreground shadow-2xs"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            <RotateCcw className="size-3.5" />
+            <RotateCcw className="size-3.5 shrink-0" />
             Antrean &amp; Manajemen Refund
           </button>
         </div>
@@ -397,50 +405,58 @@ export function TransactionHistory({
       ) : (
         <>
       {/* SECTION 1: METRIC KPI SUMMARY */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <Card className="rounded-2xl border-primary/30 bg-primary/5 shadow-2xs">
-          <CardHeader className="p-4 pb-2">
-            <CardDescription className="text-xs font-semibold text-primary flex items-center justify-between">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-3.5">
+        <Card className="rounded-2xl border-primary/30 bg-primary/5 shadow-2xs h-full">
+          <CardHeader className="p-4 h-full flex flex-col justify-between gap-3">
+            <CardDescription className="text-xs font-semibold text-primary flex items-center justify-between gap-2 w-full">
               <span>Total Transaksi</span>
-              <FileText className="size-4 text-primary" />
+              <span className="size-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                <FileText className="size-4" aria-hidden="true" />
+              </span>
             </CardDescription>
-            <CardTitle className="text-2xl font-bold font-mono text-primary">
+            <CardTitle className="text-xl sm:text-[1.375rem] font-bold font-mono tabular-nums tracking-tight leading-none text-primary">
               {data.metricSummary.totalTransactions.toLocaleString("id-ID")}
             </CardTitle>
           </CardHeader>
         </Card>
 
-        <Card className="rounded-2xl shadow-2xs">
-          <CardHeader className="p-4 pb-2">
-            <CardDescription className="text-xs font-medium text-muted-foreground flex items-center justify-between">
+        <Card className="rounded-2xl shadow-2xs h-full">
+          <CardHeader className="p-4 h-full flex flex-col justify-between gap-3">
+            <CardDescription className="text-xs font-semibold text-muted-foreground flex items-center justify-between gap-2 w-full">
               <span>Nilai Penjualan (Gross)</span>
-              <Wallet className="size-4 text-muted-foreground" />
+              <span className="size-8 rounded-lg bg-muted text-muted-foreground flex items-center justify-center shrink-0">
+                <Wallet className="size-4" aria-hidden="true" />
+              </span>
             </CardDescription>
-            <CardTitle className="text-2xl font-bold font-mono text-foreground">
+            <CardTitle className="text-xl sm:text-[1.375rem] font-bold font-mono tabular-nums tracking-tight leading-none text-foreground">
               {formatRupiah(data.metricSummary.totalAmountSum)}
             </CardTitle>
           </CardHeader>
         </Card>
 
-        <Card className="rounded-2xl border-emerald-200 bg-emerald-50/40 shadow-2xs">
-          <CardHeader className="p-4 pb-2">
-            <CardDescription className="text-xs font-semibold text-emerald-800 flex items-center justify-between">
+        <Card className="rounded-2xl border-emerald-200 bg-emerald-50/40 shadow-2xs h-full">
+          <CardHeader className="p-4 h-full flex flex-col justify-between gap-3">
+            <CardDescription className="text-xs font-semibold text-emerald-800 flex items-center justify-between gap-2 w-full">
               <span>Total Diterima (Paid)</span>
-              <CheckCircle2 className="size-4 text-emerald-600" />
+              <span className="size-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="size-4" aria-hidden="true" />
+              </span>
             </CardDescription>
-            <CardTitle className="text-2xl font-bold font-mono text-emerald-700">
+            <CardTitle className="text-xl sm:text-[1.375rem] font-bold font-mono tabular-nums tracking-tight leading-none text-emerald-700">
               {formatRupiah(data.metricSummary.paidAmountSum)}
             </CardTitle>
           </CardHeader>
         </Card>
 
-        <Card className="rounded-2xl border-rose-200 bg-rose-50/40 shadow-2xs">
-          <CardHeader className="p-4 pb-2">
-            <CardDescription className="text-xs font-semibold text-rose-800 flex items-center justify-between">
+        <Card className="rounded-2xl border-rose-200 bg-rose-50/40 shadow-2xs h-full">
+          <CardHeader className="p-4 h-full flex flex-col justify-between gap-3">
+            <CardDescription className="text-xs font-semibold text-rose-800 flex items-center justify-between gap-2 w-full">
               <span>Total Pengembalian (Refund)</span>
-              <RotateCcw className="size-4 text-rose-600" />
+              <span className="size-8 rounded-lg bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                <RotateCcw className="size-4" aria-hidden="true" />
+              </span>
             </CardDescription>
-            <CardTitle className="text-2xl font-bold font-mono text-rose-700">
+            <CardTitle className="text-xl sm:text-[1.375rem] font-bold font-mono tabular-nums tracking-tight leading-none text-rose-700">
               {formatRupiah(data.metricSummary.totalRefundedSum)}
             </CardTitle>
           </CardHeader>
@@ -448,11 +464,11 @@ export function TransactionHistory({
       </div>
 
       {/* SECTION 2: SEARCH & FILTER CONTROLS */}
-      <Card className="rounded-2xl shadow-2xs">
-        <CardHeader className="p-4 pb-3 border-b space-y-3">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <Card className="rounded-2xl shadow-2xs overflow-hidden">
+        <CardHeader className="p-4 border-b space-y-3.5 bg-card">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
             {/* Search Input with Debounce & Loading Indicator */}
-            <form onSubmit={handleSearchSubmit} className="flex-1 max-w-md">
+            <form onSubmit={handleSearchSubmit} className="w-full xl:max-w-sm shrink-0">
               <div className="relative w-full">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
                 <Input
@@ -476,7 +492,8 @@ export function TransactionHistory({
                       setDebouncedSearch("");
                       setCurrentPage(1);
                     }}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-0.5 rounded transition-colors"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-0.5 rounded transition-colors cursor-pointer"
+                    aria-label="Hapus pencarian"
                     title="Hapus pencarian"
                   >
                     <X className="size-3.5" />
@@ -485,59 +502,66 @@ export function TransactionHistory({
               </div>
             </form>
 
-            {/* Date Preset Buttons */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                variant={datePreset === "all" ? "default" : "outline"}
-                size="sm"
-                onClick={() => handleApplyPreset("all")}
-                className="h-8 text-xs rounded-xl"
-                disabled={isRefreshing}
+            {/* Date Preset Buttons + Export CSV */}
+            <div className="flex flex-wrap items-center justify-between xl:justify-end gap-2 w-full xl:w-auto">
+              <div
+                className="inline-flex flex-wrap items-center gap-1 rounded-xl border bg-muted/30 p-1"
+                role="group"
+                aria-label="Filter rentang tanggal"
               >
-                Semua Waktu
-              </Button>
-              <Button
-                variant={datePreset === "today" ? "default" : "outline"}
-                size="sm"
-                onClick={() => handleApplyPreset("today")}
-                className="h-8 text-xs rounded-xl"
-                disabled={isRefreshing}
-              >
-                Hari Ini
-              </Button>
-              <Button
-                variant={datePreset === "7d" ? "default" : "outline"}
-                size="sm"
-                onClick={() => handleApplyPreset("7d")}
-                className="h-8 text-xs rounded-xl"
-                disabled={isRefreshing}
-              >
-                7 Hari
-              </Button>
-              <Button
-                variant={datePreset === "30d" ? "default" : "outline"}
-                size="sm"
-                onClick={() => handleApplyPreset("30d")}
-                className="h-8 text-xs rounded-xl"
-                disabled={isRefreshing}
-              >
-                30 Hari
-              </Button>
-              <Button
-                variant={datePreset === "custom" ? "default" : "outline"}
-                size="sm"
-                onClick={() => setDatePreset("custom")}
-                className="h-8 text-xs rounded-xl"
-                disabled={isRefreshing}
-              >
-                Kustom
-              </Button>
+                <Button
+                  variant={datePreset === "all" ? "default" : "ghost"}
+                  size="sm"
+                  onClick={() => handleApplyPreset("all")}
+                  className="h-7.5 px-2.5 text-xs rounded-lg"
+                  disabled={isRefreshing}
+                >
+                  Semua Waktu
+                </Button>
+                <Button
+                  variant={datePreset === "today" ? "default" : "ghost"}
+                  size="sm"
+                  onClick={() => handleApplyPreset("today")}
+                  className="h-7.5 px-2.5 text-xs rounded-lg"
+                  disabled={isRefreshing}
+                >
+                  Hari Ini
+                </Button>
+                <Button
+                  variant={datePreset === "7d" ? "default" : "ghost"}
+                  size="sm"
+                  onClick={() => handleApplyPreset("7d")}
+                  className="h-7.5 px-2.5 text-xs rounded-lg"
+                  disabled={isRefreshing}
+                >
+                  7 Hari
+                </Button>
+                <Button
+                  variant={datePreset === "30d" ? "default" : "ghost"}
+                  size="sm"
+                  onClick={() => handleApplyPreset("30d")}
+                  className="h-7.5 px-2.5 text-xs rounded-lg"
+                  disabled={isRefreshing}
+                >
+                  30 Hari
+                </Button>
+                <Button
+                  variant={datePreset === "custom" ? "default" : "ghost"}
+                  size="sm"
+                  onClick={() => setDatePreset("custom")}
+                  className="h-7.5 px-2.5 text-xs rounded-lg"
+                  disabled={isRefreshing}
+                >
+                  Kustom
+                </Button>
+              </div>
+
               <Button
                 variant="outline"
                 size="sm"
                 onClick={handleExportCsv}
                 disabled={isRefreshing || isExporting}
-                className="h-8 text-xs rounded-xl gap-1.5 font-medium ml-1"
+                className="h-9 px-3.5 text-xs rounded-xl gap-1.5 font-semibold shrink-0"
               >
                 {isExporting ? (
                   <Loader2 className="size-3.5 animate-spin text-primary" />
@@ -549,39 +573,46 @@ export function TransactionHistory({
             </div>
           </div>
 
-          {/* Custom Date & Filter Selects (Auto Apply) */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-1">
-            {datePreset === "custom" && (
-              <>
-                <div>
-                  <Label className="text-[11px] text-muted-foreground">Mulai</Label>
-                  <Input
-                    type="date"
-                    value={startDate}
-                    onChange={(e) => {
-                      setStartDate(e.target.value);
-                      setCurrentPage(1);
-                    }}
-                    className="h-8.5 text-xs rounded-xl"
-                  />
-                </div>
-                <div>
-                  <Label className="text-[11px] text-muted-foreground">Akhir</Label>
-                  <Input
-                    type="date"
-                    value={endDate}
-                    onChange={(e) => {
-                      setEndDate(e.target.value);
-                      setCurrentPage(1);
-                    }}
-                    className="h-8.5 text-xs rounded-xl"
-                  />
-                </div>
-              </>
-            )}
+          {/* Custom Date Inputs */}
+          {datePreset === "custom" && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 rounded-xl border bg-muted/20 p-3">
+              <div className="space-y-1">
+                <Label htmlFor="tx-filter-start-date" className="text-[11px] font-medium text-muted-foreground">
+                  Tanggal Mulai
+                </Label>
+                <Input
+                  id="tx-filter-start-date"
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => {
+                    setStartDate(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  className="h-9 w-full text-xs rounded-xl bg-background"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="tx-filter-end-date" className="text-[11px] font-medium text-muted-foreground">
+                  Tanggal Akhir
+                </Label>
+                <Input
+                  id="tx-filter-end-date"
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => {
+                    setEndDate(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  className="h-9 w-full text-xs rounded-xl bg-background"
+                />
+              </div>
+            </div>
+          )}
 
-            <div>
-              <Label className="text-[11px] text-muted-foreground">Status Bayar</Label>
+          {/* Filter Selects (Full-width equal grid) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div className="space-y-1">
+              <Label className="text-[11px] font-medium text-muted-foreground">Status Bayar</Label>
               <Select
                 value={paymentStatus}
                 onValueChange={(val) => {
@@ -589,7 +620,7 @@ export function TransactionHistory({
                   setCurrentPage(1);
                 }}
               >
-                <SelectTrigger className="h-8.5 text-xs rounded-xl">
+                <SelectTrigger className="h-9 w-full text-xs rounded-xl">
                   <SelectValue placeholder="Status Bayar" />
                 </SelectTrigger>
                 <SelectContent>
@@ -603,8 +634,8 @@ export function TransactionHistory({
               </Select>
             </div>
 
-            <div>
-              <Label className="text-[11px] text-muted-foreground">Status Pesanan</Label>
+            <div className="space-y-1">
+              <Label className="text-[11px] font-medium text-muted-foreground">Status Pesanan</Label>
               <Select
                 value={orderStatus}
                 onValueChange={(val) => {
@@ -612,7 +643,7 @@ export function TransactionHistory({
                   setCurrentPage(1);
                 }}
               >
-                <SelectTrigger className="h-8.5 text-xs rounded-xl">
+                <SelectTrigger className="h-9 w-full text-xs rounded-xl">
                   <SelectValue placeholder="Status Pesanan" />
                 </SelectTrigger>
                 <SelectContent>
@@ -626,8 +657,8 @@ export function TransactionHistory({
               </Select>
             </div>
 
-            <div>
-              <Label className="text-[11px] text-muted-foreground">Metode Bayar</Label>
+            <div className="space-y-1">
+              <Label className="text-[11px] font-medium text-muted-foreground">Metode Bayar</Label>
               <Select
                 value={paymentMethod}
                 onValueChange={(val) => {
@@ -635,7 +666,7 @@ export function TransactionHistory({
                   setCurrentPage(1);
                 }}
               >
-                <SelectTrigger className="h-8.5 text-xs rounded-xl">
+                <SelectTrigger className="h-9 w-full text-xs rounded-xl">
                   <SelectValue placeholder="Metode Bayar" />
                 </SelectTrigger>
                 <SelectContent>
@@ -647,8 +678,8 @@ export function TransactionHistory({
               </Select>
             </div>
 
-            <div>
-              <Label className="text-[11px] text-muted-foreground">Tipe Pesanan</Label>
+            <div className="space-y-1">
+              <Label className="text-[11px] font-medium text-muted-foreground">Tipe Pesanan</Label>
               <Select
                 value={orderType}
                 onValueChange={(val) => {
@@ -656,7 +687,7 @@ export function TransactionHistory({
                   setCurrentPage(1);
                 }}
               >
-                <SelectTrigger className="h-8.5 text-xs rounded-xl">
+                <SelectTrigger className="h-9 w-full text-xs rounded-xl">
                   <SelectValue placeholder="Tipe Pesanan" />
                 </SelectTrigger>
                 <SelectContent>
@@ -667,8 +698,8 @@ export function TransactionHistory({
               </Select>
             </div>
 
-            <div>
-              <Label className="text-[11px] text-muted-foreground">Kasir</Label>
+            <div className="space-y-1">
+              <Label className="text-[11px] font-medium text-muted-foreground">Kasir</Label>
               <Select
                 value={cashierId}
                 onValueChange={(val) => {
@@ -676,7 +707,7 @@ export function TransactionHistory({
                   setCurrentPage(1);
                 }}
               >
-                <SelectTrigger className="h-8.5 text-xs rounded-xl">
+                <SelectTrigger className="h-9 w-full text-xs rounded-xl">
                   <SelectValue placeholder="Pilih Kasir" />
                 </SelectTrigger>
                 <SelectContent>
@@ -689,28 +720,32 @@ export function TransactionHistory({
                 </SelectContent>
               </Select>
             </div>
+          </div>
 
-            <div className="flex items-end gap-2 min-h-[34px]">
-              {isFiltered && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleResetFilters}
-                  className="h-8.5 px-3 text-xs rounded-xl text-muted-foreground hover:text-foreground gap-1.5 border-dashed"
-                  disabled={isRefreshing}
-                >
-                  <X className="size-3.5" />
-                  <span>Reset Filter</span>
-                </Button>
-              )}
+          {(isFiltered || isRefreshing) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <div className="flex items-center gap-2">
+                {isFiltered && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleResetFilters}
+                    className="h-8 px-3 text-xs rounded-xl text-muted-foreground hover:text-foreground gap-1.5 border-dashed"
+                    disabled={isRefreshing}
+                  >
+                    <X className="size-3.5" />
+                    <span>Reset Filter</span>
+                  </Button>
+                )}
+              </div>
               {isRefreshing && (
-                <div className="flex items-center gap-1.5 text-[11px] text-primary font-medium px-1 h-8.5">
+                <div className="flex items-center gap-1.5 text-[11px] text-primary font-medium">
                   <Loader2 className="size-3.5 animate-spin" />
-                  <span className="hidden sm:inline">Memperbarui...</span>
+                  <span>Memperbarui data transaksi...</span>
                 </div>
               )}
             </div>
-          </div>
+          )}
         </CardHeader>
 
         {/* SECTION 3: TRANSACTIONS TABLE */}
@@ -737,38 +772,149 @@ export function TransactionHistory({
             </div>
           ) : (
             <div
-              className={`overflow-x-auto transition-opacity duration-200 ${
+              className={`transition-opacity duration-200 ${
                 isRefreshing ? "opacity-60 pointer-events-none" : "opacity-100"
               }`}
             >
+              {/* Mobile Card View */}
+              <div className="md:hidden divide-y">
+                {data.items.map((t) => (
+                  <div key={t.id} className="p-4 space-y-2.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold font-mono text-foreground">
+                            {t.orderNumber}
+                          </span>
+                          {t.queueNumber && (
+                            <Badge
+                              variant="outline"
+                              className="bg-primary/10 text-primary border-primary/20 text-[10px] font-mono tabular-nums font-bold px-1.5 py-0"
+                            >
+                              Antrean: {t.queueNumber}
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="text-[11px] font-mono tabular-nums text-muted-foreground">
+                          {formatDateTime(t.createdAt)} · {t.cashierName}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="font-mono tabular-nums font-bold text-foreground">
+                          {formatRupiah(t.grandTotal)}
+                        </p>
+                        <p className="text-[11px] font-mono tabular-nums font-semibold text-emerald-700">
+                          Dibayar: {formatRupiah(t.paidTotal)}
+                        </p>
+                        {t.hasRefund && (
+                          <p className="text-[10px] font-mono tabular-nums font-semibold text-rose-600">
+                            Refund: -{formatRupiah(t.refundedTotal)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant="outline"
+                        className={
+                          t.orderType === "dine_in"
+                            ? "bg-blue-50 text-blue-700 border-blue-200"
+                            : "bg-purple-50 text-purple-700 border-purple-200"
+                        }
+                      >
+                        {t.orderType === "dine_in" ? "Dine-In" : "Takeaway"}
+                      </Badge>
+                      {t.orderType === "dine_in" && t.tableName && (
+                        <Badge variant="outline" className="text-[10px] bg-muted/40">
+                          Meja {t.tableName}
+                        </Badge>
+                      )}
+                      {t.paymentStatus === "paid" ? (
+                        <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-300 font-semibold">
+                          Lunas
+                        </Badge>
+                      ) : t.paymentStatus === "partially_paid" ? (
+                        <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-300 font-semibold">
+                          Sebagian
+                        </Badge>
+                      ) : t.paymentStatus === "refunded" ? (
+                        <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-300 font-semibold">
+                          Direfund Penuh
+                        </Badge>
+                      ) : t.paymentStatus === "partially_refunded" ? (
+                        <Badge variant="outline" className="bg-orange-50 text-orange-700 border-orange-300 font-semibold">
+                          Refund Sebagian
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="bg-slate-100 text-slate-700 font-semibold">
+                          Belum Bayar
+                        </Badge>
+                      )}
+                      {t.paymentMethod === "split" ? (
+                        <Badge variant="outline" className="bg-indigo-50 text-indigo-700 border-indigo-300 font-semibold gap-1">
+                          <Split className="size-3" />
+                          Split Bill
+                        </Badge>
+                      ) : t.paymentMethod === "cash" ? (
+                        <Badge variant="outline" className="bg-teal-50 text-teal-700 border-teal-300 font-semibold gap-1">
+                          <Wallet className="size-3" />
+                          Tunai
+                        </Badge>
+                      ) : t.paymentMethod === "midtrans" ? (
+                        <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-300 font-semibold">
+                          Midtrans
+                        </Badge>
+                      ) : null}
+                    </div>
+
+                    <p className="text-foreground line-clamp-2">{t.itemSummary}</p>
+
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleOpenDetail(t.id)}
+                      className="w-full h-10 text-xs font-semibold rounded-xl gap-1.5"
+                    >
+                      <Eye className="size-3.5" />
+                      <span>Detail Transaksi</span>
+                    </Button>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop / Tablet Table View */}
+              <div className="hidden md:block w-full overflow-x-auto">
               <Table>
-                <TableHeader>
-                  <TableRow className="text-xs">
-                    <TableHead>Pesanan</TableHead>
-                    <TableHead>Waktu</TableHead>
-                    <TableHead>Tipe &amp; Meja</TableHead>
-                    <TableHead>Ringkasan Item</TableHead>
-                    <TableHead className="text-right">Total Tagihan</TableHead>
-                    <TableHead className="text-right">Dibayar</TableHead>
-                    <TableHead className="text-center">Status Bayar</TableHead>
-                    <TableHead className="text-center">Metode</TableHead>
-                    <TableHead>Kasir</TableHead>
-                    <TableHead className="text-right">Aksi</TableHead>
+                <TableHeader className="bg-muted/30">
+                  <TableRow className="text-[11px] hover:bg-muted/30">
+                    <TableHead className="pl-3.5 pr-1.5 py-2.5 whitespace-nowrap">Pesanan</TableHead>
+                    <TableHead className="px-1.5 py-2.5 whitespace-nowrap">Waktu</TableHead>
+                    <TableHead className="px-1.5 py-2.5 whitespace-nowrap">Tipe &amp; Meja</TableHead>
+                    <TableHead className="px-1.5 py-2.5 min-w-[130px] max-w-[220px]">Ringkasan Item</TableHead>
+                    <TableHead className="px-1.5 py-2.5 text-right whitespace-nowrap">Total Tagihan</TableHead>
+                    <TableHead className="px-1.5 py-2.5 text-right whitespace-nowrap">Dibayar</TableHead>
+                    <TableHead className="px-1.5 py-2.5 text-center whitespace-nowrap">Status Bayar</TableHead>
+                    <TableHead className="px-1.5 py-2.5 text-center whitespace-nowrap">Metode</TableHead>
+                    <TableHead className="px-1.5 py-2.5 whitespace-nowrap">Kasir</TableHead>
+                    <TableHead className="pl-1.5 pr-3.5 py-2.5 text-right whitespace-nowrap sticky right-0 bg-muted/95 backdrop-blur-xs lg:static lg:bg-transparent">Aksi</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody className="text-xs font-medium">
-                  {data.items.map((t) => (
-                    <TableRow key={t.id}>
+                  {data.items.map((t) => {
+                    const dtParts = formatDateTime(t.createdAt).split(", ");
+                    return (
+                    <TableRow key={t.id} className="group hover:bg-muted/20">
                       {/* Nomor Pesanan & Queue */}
-                      <TableCell>
+                      <TableCell className="pl-3.5 pr-1.5 align-middle py-2.5">
                         <div className="space-y-0.5">
-                          <p className="font-bold font-mono text-foreground">
+                          <p className="font-bold font-mono text-foreground whitespace-nowrap">
                             {t.orderNumber}
                           </p>
                           {t.queueNumber && (
                             <Badge
                               variant="outline"
-                              className="bg-primary/10 text-primary border-primary/20 text-[10px] font-mono font-bold px-1.5 py-0"
+                              className="bg-primary/10 text-primary border-primary/20 text-[10px] font-mono tabular-nums font-bold px-1.5 py-0"
                             >
                               Antrean: {t.queueNumber}
                             </Badge>
@@ -777,30 +923,37 @@ export function TransactionHistory({
                       </TableCell>
 
                       {/* Waktu */}
-                      <TableCell className="font-mono text-muted-foreground whitespace-nowrap">
-                        {formatDateTime(t.createdAt)}
+                      <TableCell className="px-1.5 font-mono tabular-nums text-muted-foreground whitespace-nowrap py-2.5">
+                        {dtParts.length === 2 ? (
+                          <div className="leading-tight space-y-0.5">
+                            <p className="text-foreground/90">{dtParts[0]}</p>
+                            <p className="text-[11px] text-muted-foreground">{dtParts[1]}</p>
+                          </div>
+                        ) : (
+                          formatDateTime(t.createdAt)
+                        )}
                       </TableCell>
 
                       {/* Tipe & Meja */}
-                      <TableCell>
+                      <TableCell className="px-1.5 py-2.5">
                         <div className="space-y-0.5">
                           <Badge
                             variant="outline"
                             className={
                               t.orderType === "dine_in"
-                                ? "bg-blue-50 text-blue-700 border-blue-200"
-                                : "bg-purple-50 text-purple-700 border-purple-200"
+                                ? "bg-blue-50 text-blue-700 border-blue-200 text-[11px] px-2 py-0"
+                                : "bg-purple-50 text-purple-700 border-purple-200 text-[11px] px-2 py-0"
                             }
                           >
                             {t.orderType === "dine_in" ? "Dine-In" : "Takeaway"}
                           </Badge>
                           {t.orderType === "dine_in" && t.tableName && (
-                            <p className="text-[11px] text-muted-foreground font-semibold">
+                            <p className="text-[11px] text-muted-foreground font-semibold whitespace-nowrap">
                               Meja: {t.tableName}
                             </p>
                           )}
                           {t.customerName && (
-                            <p className="text-[11px] text-muted-foreground truncate max-w-[120px]">
+                            <p className="text-[11px] text-muted-foreground truncate max-w-[100px]">
                               {t.customerName}
                             </p>
                           )}
@@ -808,64 +961,64 @@ export function TransactionHistory({
                       </TableCell>
 
                       {/* Ringkasan Item */}
-                      <TableCell className="max-w-[200px]">
-                        <p className="truncate text-foreground" title={t.itemSummary}>
+                      <TableCell className="px-1.5 min-w-[130px] max-w-[220px] whitespace-normal py-2.5">
+                        <p className="line-clamp-2 leading-snug text-foreground" title={t.itemSummary}>
                           {t.itemSummary}
                         </p>
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-[11px] text-muted-foreground mt-0.5 tabular-nums">
                           {t.totalItemCount} item
                         </p>
                       </TableCell>
 
                       {/* Total Tagihan */}
-                      <TableCell className="text-right font-mono font-bold text-foreground whitespace-nowrap">
+                      <TableCell className="px-1.5 text-right font-mono tabular-nums font-bold text-foreground whitespace-nowrap py-2.5">
                         {formatRupiah(t.grandTotal)}
                       </TableCell>
 
                       {/* Dibayar */}
-                      <TableCell className="text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
+                      <TableCell className="px-1.5 text-right font-mono tabular-nums font-bold text-emerald-700 whitespace-nowrap py-2.5">
                         {formatRupiah(t.paidTotal)}
                         {t.hasRefund && (
                           <p className="text-[10px] text-rose-600 font-semibold">
-                            (Refund: -{formatRupiah(t.refundedTotal)})
+                            Refund: -{formatRupiah(t.refundedTotal)}
                           </p>
                         )}
                       </TableCell>
 
                       {/* Status Bayar */}
-                      <TableCell className="text-center whitespace-nowrap">
+                      <TableCell className="px-1.5 text-center whitespace-nowrap py-2.5">
                         {t.paymentStatus === "paid" ? (
                           <Badge
                             variant="outline"
-                            className="bg-emerald-50 text-emerald-700 border-emerald-300 font-semibold"
+                            className="bg-emerald-50 text-emerald-700 border-emerald-300 font-semibold text-[11px]"
                           >
                             Lunas
                           </Badge>
                         ) : t.paymentStatus === "partially_paid" ? (
                           <Badge
                             variant="outline"
-                            className="bg-amber-50 text-amber-700 border-amber-300 font-semibold"
+                            className="bg-amber-50 text-amber-700 border-amber-300 font-semibold text-[11px]"
                           >
                             Sebagian
                           </Badge>
                         ) : t.paymentStatus === "refunded" ? (
                           <Badge
                             variant="outline"
-                            className="bg-rose-50 text-rose-700 border-rose-300 font-semibold"
+                            className="bg-rose-50 text-rose-700 border-rose-300 font-semibold text-[11px]"
                           >
                             Direfund Penuh
                           </Badge>
                         ) : t.paymentStatus === "partially_refunded" ? (
                           <Badge
                             variant="outline"
-                            className="bg-orange-50 text-orange-700 border-orange-300 font-semibold"
+                            className="bg-orange-50 text-orange-700 border-orange-300 font-semibold text-[11px]"
                           >
                             Refund Sebagian
                           </Badge>
                         ) : (
                           <Badge
                             variant="outline"
-                            className="bg-slate-100 text-slate-700 font-semibold"
+                            className="bg-slate-100 text-slate-700 font-semibold text-[11px]"
                           >
                             Belum Bayar
                           </Badge>
@@ -873,11 +1026,11 @@ export function TransactionHistory({
                       </TableCell>
 
                       {/* Metode Bayar */}
-                      <TableCell className="text-center whitespace-nowrap">
+                      <TableCell className="px-1.5 text-center whitespace-nowrap py-2.5">
                         {t.paymentMethod === "split" ? (
                           <Badge
                             variant="outline"
-                            className="bg-indigo-50 text-indigo-700 border-indigo-300 font-semibold gap-1"
+                            className="bg-indigo-50 text-indigo-700 border-indigo-300 font-semibold gap-1 text-[11px]"
                           >
                             <Split className="size-3" />
                             Split Bill
@@ -885,7 +1038,7 @@ export function TransactionHistory({
                         ) : t.paymentMethod === "cash" ? (
                           <Badge
                             variant="outline"
-                            className="bg-teal-50 text-teal-700 border-teal-300 font-semibold gap-1"
+                            className="bg-teal-50 text-teal-700 border-teal-300 font-semibold gap-1 text-[11px]"
                           >
                             <Wallet className="size-3" />
                             Tunai
@@ -893,7 +1046,7 @@ export function TransactionHistory({
                         ) : t.paymentMethod === "midtrans" ? (
                           <Badge
                             variant="outline"
-                            className="bg-blue-50 text-blue-700 border-blue-300 font-semibold"
+                            className="bg-blue-50 text-blue-700 border-blue-300 font-semibold text-[11px]"
                           >
                             Midtrans
                           </Badge>
@@ -903,7 +1056,7 @@ export function TransactionHistory({
                       </TableCell>
 
                       {/* Kasir */}
-                      <TableCell className="whitespace-nowrap">
+                      <TableCell className="px-1.5 whitespace-nowrap py-2.5">
                         <p className="font-semibold text-foreground">{t.cashierName}</p>
                         <p className="text-[11px] text-muted-foreground">
                           @{t.cashierUsername}
@@ -911,21 +1064,23 @@ export function TransactionHistory({
                       </TableCell>
 
                       {/* Aksi */}
-                      <TableCell className="text-right">
+                      <TableCell className="pl-1.5 pr-3.5 text-right whitespace-nowrap py-2.5 sticky right-0 bg-card/95 backdrop-blur-xs group-hover:bg-muted/40 lg:static lg:bg-transparent">
                         <Button
                           variant="outline"
                           size="sm"
                           onClick={() => handleOpenDetail(t.id)}
-                          className="h-8 px-2.5 text-xs font-semibold rounded-lg gap-1.5"
+                          className="h-8 px-2.5 text-xs font-semibold rounded-lg gap-1 shrink-0"
                         >
                           <Eye className="size-3.5" />
                           <span>Detail</span>
                         </Button>
                       </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                 </TableBody>
               </Table>
+              </div>
             </div>
           )}
 
@@ -1007,11 +1162,10 @@ export function TransactionHistory({
       {/* ========================================================================= */}
       <Dialog open={isDetailOpen} onOpenChange={setIsDetailOpen}>
         <DialogContent
-          className="w-[min(100%-2rem,1050px)] sm:max-w-[1050px] max-h-[90vh] flex flex-col p-0 gap-0 overflow-hidden shadow-2xl rounded-2xl bg-card border border-border"
-          style={{ width: "min(100% - 32px, 1050px)" }}
+          className="w-[min(100%-1rem,1040px)] sm:w-[min(100%-2rem,1040px)] sm:max-w-[1040px] max-h-[90vh] flex flex-col p-0 gap-0 overflow-hidden shadow-2xl rounded-2xl bg-card border border-border"
         >
           {/* HEADER MODAL (STICKY / SHRINK-0) */}
-          <DialogHeader className="p-5 sm:px-6 sm:py-4 pb-3 border-b bg-muted/15 shrink-0 text-left pr-12">
+          <DialogHeader className="px-4 py-3.5 sm:px-6 sm:py-4 border-b bg-muted/15 shrink-0 text-left pr-12">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <DialogTitle className="text-base sm:text-lg font-bold flex items-center gap-2">
@@ -1082,7 +1236,7 @@ export function TransactionHistory({
               </p>
             </div>
           ) : (
-            <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 space-y-6">
+            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-4 sm:p-6 pb-8 space-y-5">
               {/* TOP SUMMARY GRID */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 bg-muted/30 p-3.5 sm:p-4 rounded-xl border">
                 <div className="space-y-1">
@@ -1325,14 +1479,14 @@ export function TransactionHistory({
                       <CardContent className="p-4 space-y-2 text-xs">
                         <div className="flex justify-between">
                           <span className="text-muted-foreground">Subtotal Produk</span>
-                          <span className="font-mono font-semibold">
+                          <span className="font-mono tabular-nums font-semibold">
                             {formatRupiah(detailData.order.subtotal)}
                           </span>
                         </div>
                         {detailData.order.discountTotal > 0 && (
                           <div className="flex justify-between text-rose-600">
                             <span>Total Potongan Diskon</span>
-                            <span className="font-mono font-bold">
+                            <span className="font-mono tabular-nums font-bold">
                               -{formatRupiah(detailData.order.discountTotal)}
                             </span>
                           </div>
@@ -1341,7 +1495,7 @@ export function TransactionHistory({
                           <span className="text-muted-foreground">
                             Pajak Restoran (PB1 {detailData.order.taxPercent}%)
                           </span>
-                          <span className="font-mono">
+                          <span className="font-mono tabular-nums">
                             {formatRupiah(detailData.order.taxTotal)}
                           </span>
                         </div>
@@ -1349,27 +1503,27 @@ export function TransactionHistory({
                           <span className="text-muted-foreground">
                             Service Charge ({detailData.order.serviceChargePercent}%)
                           </span>
-                          <span className="font-mono">
+                          <span className="font-mono tabular-nums">
                             {formatRupiah(detailData.order.serviceTotal)}
                           </span>
                         </div>
                         <Separator className="my-1.5" />
                         <div className="flex justify-between text-sm font-bold">
                           <span className="text-foreground">Grand Total</span>
-                          <span className="font-mono text-primary text-base">
+                          <span className="font-mono tabular-nums text-primary text-base">
                             {formatRupiah(detailData.order.grandTotal)}
                           </span>
                         </div>
                         <div className="flex justify-between font-bold text-emerald-700">
                           <span>Total Diterima (Paid)</span>
-                          <span className="font-mono">
+                          <span className="font-mono tabular-nums">
                             {formatRupiah(detailData.order.paidTotal)}
                           </span>
                         </div>
                         {detailData.order.refundedTotal > 0 && (
                           <div className="flex justify-between font-semibold text-rose-600">
                             <span>Total Direfund</span>
-                            <span className="font-mono">
+                            <span className="font-mono tabular-nums">
                               -{formatRupiah(detailData.order.refundedTotal)}
                             </span>
                           </div>
@@ -1377,7 +1531,7 @@ export function TransactionHistory({
                         {detailData.order.remainingBalance > 0 && (
                           <div className="flex justify-between font-bold text-rose-700 bg-rose-50 p-2.5 rounded-lg border border-rose-200 mt-1">
                             <span>Sisa Tagihan Belum Dibayar</span>
-                            <span className="font-mono">
+                            <span className="font-mono tabular-nums">
                               {formatRupiah(detailData.order.remainingBalance)}
                             </span>
                           </div>
@@ -1532,7 +1686,7 @@ export function TransactionHistory({
                   detailData.order.paidTotal > 0 ? (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/20 bg-primary/5 p-3 text-xs">
                       <span className="font-medium text-foreground">
-                        Kelola pengajuan refund penuh/parsial atau menu replacement (R1–R5).
+                        Kelola pengajuan refund penuh/parsial atau menu replacement (R1-R5).
                       </span>
                       <Button
                         type="button"
