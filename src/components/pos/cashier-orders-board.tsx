@@ -449,6 +449,7 @@ export function CashierOrdersBoard({
       preparing: 0,
       ready: 0,
       served: 0,
+      refund: 0,
     };
     for (const order of ordersByType) {
       for (const filter of CASHIER_ORDER_FILTERS) {
@@ -628,7 +629,7 @@ export function CashierOrdersBoard({
               <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
                 type="text"
-                placeholder="Cari nomor pesanan, antrean, meja, atau menu..."
+                placeholder="Cari nomor pesanan, refund, antrean, meja, alasan, atau menu..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="h-9 rounded-xl pl-9 text-xs"
@@ -672,14 +673,40 @@ export function CashierOrdersBoard({
         {/* Orders List */}
         {filteredOrders.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card px-6 py-16 text-center">
-            <ClipboardList className="size-10 text-muted-foreground/45" />
+            {statusFilter === "refund" ? (
+              <RotateCcw className="size-10 text-muted-foreground/45" />
+            ) : (
+              <ClipboardList className="size-10 text-muted-foreground/45" />
+            )}
             <p className="mt-3 text-sm font-semibold text-foreground">
-              Tidak ada pesanan sesuai filter saat ini
+              {statusFilter === "refund"
+                ? searchQuery.trim().length > 0 || orderTypeFilter !== "all"
+                  ? "Tidak ada pesanan refund sesuai filter saat ini"
+                  : "Belum ada pesanan dengan pengajuan refund"
+                : "Tidak ada pesanan sesuai filter saat ini"}
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Pesanan baru yang dibuat kasir akan langsung muncul di sini secara
-              otomatis.
+              {statusFilter === "refund"
+                ? "Pesanan yang memiliki pengajuan refund (Sedang Diproses, Menunggu Penyerahan Tunai, Selesai, Ditolak, maupun Dibatalkan) akan tampil di sini."
+                : "Pesanan baru yang dibuat kasir akan langsung muncul di sini secara otomatis."}
             </p>
+            {(statusFilter !== "all" ||
+              orderTypeFilter !== "all" ||
+              searchQuery.trim().length > 0) && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setStatusFilter("all");
+                  setOrderTypeFilter("all");
+                  setSearchQuery("");
+                }}
+                className="mt-4 h-8 rounded-xl px-3.5 text-xs font-semibold"
+              >
+                Tampilkan Semua Pesanan
+              </Button>
+            )}
           </div>
         ) : (
           <section className="space-y-3">
@@ -891,8 +918,11 @@ export function CashierOrdersBoard({
                                 refundBadgeClass,
                               )}
                             >
-                              <RotateCcw className="size-3" />
-                              Refund: {refundDisplay.label}
+                              <RotateCcw className="size-3 shrink-0" />
+                              <span>Refund: {refundDisplay.label}</span>
+                              <span className="font-mono text-[10px] opacity-80">
+                                ({order.latestRefund.refundNumber})
+                              </span>
                             </button>
                           );
                         })() : null}

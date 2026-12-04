@@ -16,7 +16,8 @@ export type CashierOrderFilter =
   | "queued"
   | "preparing"
   | "ready"
-  | "served";
+  | "served"
+  | "refund";
 
 export type CashierOrderItemSummary = {
   id: string;
@@ -29,11 +30,13 @@ export type CashierOrderItemSummary = {
 export type CashierOrderRefundSummary = {
   id: string;
   refundNumber: string;
+  reason?: string | null;
   approvalStatus: RefundApprovalStatus;
   payoutStatus: RefundPayoutStatus;
   resolutionType: RefundResolutionType;
   replacementStatus: OrderReplacementStatus | null;
   createdAt: string;
+  searchableRefundTerms?: string[];
 };
 
 export type CashierOrderListItem = {
@@ -76,6 +79,7 @@ export const CASHIER_ORDER_FILTER_LABELS: Record<CashierOrderFilter, string> = {
   preparing: "Sedang Disiapkan",
   ready: "Siap Diambil",
   served: "Sudah Disajikan",
+  refund: "Refund",
 };
 
 export const CASHIER_ORDER_FILTERS: readonly CashierOrderFilter[] = [
@@ -85,6 +89,7 @@ export const CASHIER_ORDER_FILTERS: readonly CashierOrderFilter[] = [
   "preparing",
   "ready",
   "served",
+  "refund",
 ] as const;
 
 export function getPaymentStatusLabel(paymentStatus: PaymentStatus): string {
@@ -136,10 +141,13 @@ export function getServingStatusLabel(order: {
 
 /**
  * Matches an order against one of the cashier status filters using
- * strictly real database columns (`status`, `kdsStatus`, `servedAt`).
+ * strictly real database columns (`status`, `kdsStatus`, `servedAt`, `latestRefund`).
  */
 export function matchesCashierOrderFilter(
-  order: Pick<CashierOrderListItem, "status" | "kdsStatus" | "servedAt">,
+  order: Pick<
+    CashierOrderListItem,
+    "status" | "kdsStatus" | "servedAt" | "latestRefund"
+  >,
   filter: CashierOrderFilter,
 ): boolean {
   switch (filter) {
@@ -170,6 +178,8 @@ export function matchesCashierOrderFilter(
       );
     case "served":
       return Boolean(order.servedAt) || order.status === "completed";
+    case "refund":
+      return Boolean(order.latestRefund);
   }
 }
 
@@ -201,6 +211,9 @@ export function filterCashierOrders(
         order.queueNumber ?? "",
         order.tableName ? `meja ${order.tableName}` : "",
         order.customerName ?? "",
+        order.latestRefund?.refundNumber ?? "",
+        order.latestRefund?.reason ?? "",
+        ...(order.latestRefund?.searchableRefundTerms ?? []),
         ...order.items.map((item) => item.productName),
       ];
       const matched = haystacks.some((value) =>

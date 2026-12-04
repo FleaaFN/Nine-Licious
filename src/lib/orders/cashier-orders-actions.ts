@@ -78,6 +78,7 @@ type RawCashierRefundRow = {
   id: string;
   refund_number: string;
   order_id: string;
+  reason: string | null;
   approval_status: RefundApprovalStatus;
   payout_status: RefundPayoutStatus;
   resolution_type: RefundResolutionType;
@@ -177,7 +178,7 @@ export async function getCashierOrdersAction(): Promise<
       ? supabase
           .from("refunds")
           .select(
-            "id, refund_number, order_id, approval_status, payout_status, resolution_type, created_at",
+            "id, refund_number, order_id, reason, approval_status, payout_status, resolution_type, created_at",
           )
           .in("order_id", orderIds)
           .order("created_at", { ascending: false })
@@ -196,10 +197,15 @@ export async function getCashierOrdersAction(): Promise<
     ? []
     : ((refundsRes.data ?? []) as RawCashierRefundRow[]);
   const latestRawRefundByOrderId = new Map<string, RawCashierRefundRow>();
+  const refundSearchTermsByOrderId = new Map<string, Set<string>>();
   for (const rf of rawRefundRows) {
     if (!latestRawRefundByOrderId.has(rf.order_id)) {
       latestRawRefundByOrderId.set(rf.order_id, rf);
     }
+    const terms = refundSearchTermsByOrderId.get(rf.order_id) ?? new Set<string>();
+    if (rf.refund_number) terms.add(rf.refund_number);
+    if (rf.reason) terms.add(rf.reason);
+    refundSearchTermsByOrderId.set(rf.order_id, terms);
   }
 
   const replacementRefundIds = Array.from(latestRawRefundByOrderId.values())
@@ -224,11 +230,15 @@ export async function getCashierOrdersAction(): Promise<
     latestRefundByOrderId.set(orderId, {
       id: rf.id,
       refundNumber: rf.refund_number,
+      reason: rf.reason ?? null,
       approvalStatus: rf.approval_status,
       payoutStatus: rf.payout_status,
       resolutionType: rf.resolution_type,
       replacementStatus: replacementStatusByRefundId.get(rf.id) ?? null,
       createdAt: rf.created_at,
+      searchableRefundTerms: Array.from(
+        refundSearchTermsByOrderId.get(orderId) ?? [],
+      ),
     });
   }
 

@@ -55,6 +55,8 @@ function matchesCashierOrderFilter(order, filter) {
       );
     case "served":
       return Boolean(order.servedAt) || order.status === "completed";
+    case "refund":
+      return Boolean(order.latestRefund);
   }
 }
 
@@ -74,6 +76,9 @@ function filterCashierOrders(orders, params) {
         order.queueNumber ?? "",
         order.tableName ? `meja ${order.tableName}` : "",
         order.customerName ?? "",
+        order.latestRefund?.refundNumber ?? "",
+        order.latestRefund?.reason ?? "",
+        ...(order.latestRefund?.searchableRefundTerms ?? []),
         ...order.items.map((item) => item.productName),
       ];
       return haystacks.some((v) => v.toLowerCase().includes(query));
@@ -332,6 +337,181 @@ test("8. Anti-duplikasi pesanan (idempotencyKey) & kebijakan 2 metode pembayaran
   assert.match(posContainerSrc, /isSubmitting/);
   assert.equal(/QRIS manual/i.test(confirmModalSrc), false);
   assert.match(paymentModalSrc, /Midtrans/);
+});
+
+test("9. Filter khusus Refund menyaring pesanan dengan pengajuan refund unik, mendukung pencarian refund, & memakai latestRefund tanpa menyalahartikan paymentStatus", () => {
+  const ordersSrc = readProjectFile("src/lib/orders/cashier-orders.ts");
+  const boardSrc = readProjectFile("src/components/pos/cashier-orders-board.tsx");
+  const actionsSrc = readProjectFile("src/lib/orders/cashier-orders-actions.ts");
+
+  assert.match(ordersSrc, /case "refund":\s*return Boolean\(order\.latestRefund\)/);
+  assert.match(boardSrc, /Belum ada pesanan dengan pengajuan refund/);
+  assert.match(actionsSrc, /latestRawRefundByOrderId/);
+  assert.match(actionsSrc, /refundSearchTermsByOrderId/);
+
+  const ordersWithRefundCases = [
+    {
+      ...sampleOrders[1],
+      id: "ord-pending",
+      orderNumber: "ORD-20261204-0101",
+      queueNumber: "A101",
+      latestRefund: {
+        id: "rf-1",
+        refundNumber: "RF-20261204-0101",
+        reason: "Keliru topping es kopi",
+        approvalStatus: "pending_approval",
+        payoutStatus: "not_required",
+        resolutionType: "partial_refund",
+        replacementStatus: null,
+        createdAt: "2026-12-04T02:00:00Z",
+        searchableRefundTerms: ["RF-20261204-0101", "Keliru topping es kopi"],
+      },
+    },
+    {
+      ...sampleOrders[2],
+      id: "ord-handover",
+      orderNumber: "ORD-20261204-0102",
+      queueNumber: "A102",
+      latestRefund: {
+        id: "rf-2",
+        refundNumber: "RF-20261204-0102",
+        reason: "Porsi tidak lengkap",
+        approvalStatus: "approved",
+        payoutStatus: "pending",
+        resolutionType: "partial_refund",
+        replacementStatus: null,
+        createdAt: "2026-12-04T02:05:00Z",
+        searchableRefundTerms: ["RF-20261204-0102", "Porsi tidak lengkap"],
+      },
+    },
+    {
+      ...sampleOrders[3],
+      id: "ord-partial-done",
+      orderNumber: "ORD-20261204-0103",
+      queueNumber: "A103",
+      paymentStatus: "partially_refunded",
+      latestRefund: {
+        id: "rf-3",
+        refundNumber: "RF-20261204-0103",
+        reason: "Minuman tumpah",
+        approvalStatus: "approved",
+        payoutStatus: "completed",
+        resolutionType: "partial_refund",
+        replacementStatus: null,
+        createdAt: "2026-12-04T02:10:00Z",
+        searchableRefundTerms: ["RF-20261204-0103", "Minuman tumpah"],
+      },
+    },
+    {
+      ...sampleOrders[4],
+      id: "ord-full-done",
+      orderNumber: "ORD-20261204-0104",
+      queueNumber: "A104",
+      paymentStatus: "refunded",
+      latestRefund: {
+        id: "rf-4",
+        refundNumber: "RF-20261204-0104",
+        reason: "Salah input order penuh",
+        approvalStatus: "approved",
+        payoutStatus: "completed",
+        resolutionType: "full_refund",
+        replacementStatus: null,
+        createdAt: "2026-12-04T02:15:00Z",
+        searchableRefundTerms: ["RF-20261204-0104", "Salah input order penuh"],
+      },
+    },
+    {
+      ...sampleOrders[1],
+      id: "ord-rejected",
+      orderNumber: "ORD-20261204-0105",
+      queueNumber: "A105",
+      latestRefund: {
+        id: "rf-5",
+        refundNumber: "RF-20261204-0105",
+        reason: "Pelanggan berubah pikiran",
+        approvalStatus: "rejected",
+        payoutStatus: "not_required",
+        resolutionType: "partial_refund",
+        replacementStatus: null,
+        createdAt: "2026-12-04T02:20:00Z",
+        searchableRefundTerms: ["RF-20261204-0105", "Pelanggan berubah pikiran"],
+      },
+    },
+    {
+      ...sampleOrders[2],
+      id: "ord-cancelled",
+      orderNumber: "ORD-20261204-0106",
+      queueNumber: "A106",
+      latestRefund: {
+        id: "rf-6",
+        refundNumber: "RF-20261204-0106",
+        reason: "Batal ajukan",
+        approvalStatus: "cancelled",
+        payoutStatus: "not_required",
+        resolutionType: "partial_refund",
+        replacementStatus: null,
+        createdAt: "2026-12-04T02:25:00Z",
+        searchableRefundTerms: ["RF-20261204-0106", "Batal ajukan"],
+      },
+    },
+    // Pesanan tanpa refund (walaupun status bayar edge case tidak boleh dianggap refund bila latestRefund kosong)
+    {
+      ...sampleOrders[0],
+      id: "ord-no-refund",
+      orderNumber: "ORD-20261204-0107",
+      queueNumber: "A107",
+      paymentStatus: "refunded",
+      latestRefund: null,
+    },
+  ];
+
+  // Deduplikasi order yang datang ganda tetap menghasilkan 1 entri unik per order
+  const deduped = mergeCashierOrdersById([
+    ...ordersWithRefundCases,
+    {
+      ...ordersWithRefundCases[0],
+      updatedAt: "2026-12-04T02:30:00Z",
+    },
+  ]);
+  assert.equal(deduped.length, 7);
+
+  const refundFiltered = filterCashierOrders(deduped, {
+    statusFilter: "refund",
+    orderTypeFilter: "all",
+    searchQuery: "",
+  });
+  assert.equal(refundFiltered.length, 6);
+  assert.equal(
+    refundFiltered.some((o) => o.id === "ord-no-refund"),
+    false,
+    "Pesanan tanpa pengajuan refund tidak boleh muncul pada filter Refund",
+  );
+
+  // Pencarian gabungan berdasarkan nomor refund, alasan refund, antrean, dan tipe order
+  assert.deepEqual(
+    filterCashierOrders(deduped, {
+      statusFilter: "refund",
+      orderTypeFilter: "all",
+      searchQuery: "RF-20261204-0102",
+    }).map((o) => o.id),
+    ["ord-handover"],
+  );
+  assert.deepEqual(
+    filterCashierOrders(deduped, {
+      statusFilter: "refund",
+      orderTypeFilter: "all",
+      searchQuery: "topping es kopi",
+    }).map((o) => o.id),
+    ["ord-pending"],
+  );
+  assert.deepEqual(
+    filterCashierOrders(deduped, {
+      statusFilter: "refund",
+      orderTypeFilter: "takeaway",
+      searchQuery: "A104",
+    }).map((o) => o.id),
+    ["ord-full-done"],
+  );
 });
 
 console.log("\n---------------------------------------------------------------------");
