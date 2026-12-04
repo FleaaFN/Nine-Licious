@@ -60,6 +60,8 @@ import {
   getCashierOrdersAction,
 } from "@/lib/orders/cashier-orders-actions";
 import { confirmOrderServedAction } from "@/lib/orders/serving-actions";
+import { resolveRefundDisplayStatus } from "@/lib/refunds/history";
+import type { RefundQueueSummary } from "@/lib/refunds/types";
 import type { OrderWithDetails } from "@/lib/orders/types";
 import type { GlobalActiveShiftStatus } from "@/lib/shifts/types";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -150,6 +152,12 @@ export function CashierOrdersBoard({
   const [refundOrderId, setRefundOrderId] = useState<string | null>(null);
   const [boardView, setBoardView] = useState<"orders" | "refunds">("orders");
   const [focusRefundId, setFocusRefundId] = useState<string | null>(null);
+  const [refundRefreshSignal, setRefundRefreshSignal] = useState(0);
+  const [highlightedRefundId, setHighlightedRefundId] = useState<string | null>(
+    null,
+  );
+  const [refundSummary, setRefundSummary] =
+    useState<RefundQueueSummary | null>(null);
 
   // Serving confirmation dialog state
   const [orderToServe, setOrderToServe] =
@@ -251,7 +259,7 @@ export function CashierOrdersBoard({
     };
   }, []);
 
-  // Supabase Realtime on public.orders
+  // Supabase Realtime on public.orders, public.refunds, and public.order_replacements
   useEffect(() => {
     let supabase: ReturnType<typeof createSupabaseBrowserClient> | null = null;
     try {
@@ -271,6 +279,28 @@ export function CashierOrdersBoard({
           event: "*",
           schema: "public",
           table: "orders",
+        },
+        () => {
+          scheduleRealtimeSync();
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "refunds",
+        },
+        () => {
+          scheduleRealtimeSync();
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "order_replacements",
         },
         () => {
           scheduleRealtimeSync();
@@ -377,6 +407,31 @@ export function CashierOrdersBoard({
     }
   };
 
+  useEffect(() => {
+    if (!highlightedRefundId) return;
+    const timer = setTimeout(() => {
+      setHighlightedRefundId(null);
+    }, 8000);
+    return () => clearTimeout(timer);
+  }, [highlightedRefundId]);
+
+  const activeRefundBadgeCount = useMemo(() => {
+    if (refundSummary) {
+      return (
+        refundSummary.pendingApprovalCount +
+        refundSummary.cashHandoverPendingCount
+      );
+    }
+    return orders.filter(
+      (o) =>
+        o.latestRefund &&
+        (o.latestRefund.approvalStatus === "pending_approval" ||
+          (o.latestRefund.approvalStatus === "approved" &&
+            o.latestRefund.resolutionType !== "replacement" &&
+            o.latestRefund.payoutStatus !== "completed")),
+    ).length;
+  }, [orders, refundSummary]);
+
   // Counts per filter tab (respecting orderTypeFilter so badges stay accurate)
   const ordersByType = useMemo(
     () =>
@@ -436,7 +491,10 @@ export function CashierOrdersBoard({
               </button>
               <button
                 type="button"
-                onClick={() => setBoardView("refunds")}
+                onClick={() => {
+                  setFocusRefundId(null);
+                  setBoardView("refunds");
+                }}
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold transition-colors cursor-pointer",
                   boardView === "refunds"
@@ -446,6 +504,11 @@ export function CashierOrdersBoard({
               >
                 <RotateCcw className="size-3" />
                 Pengajuan &amp; Riwayat Refund
+                {activeRefundBadgeCount > 0 ? (
+                  <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-amber-900">
+                    {activeRefundBadgeCount}
+                  </span>
+                ) : null}
               </button>
             </div>
             <span
@@ -480,7 +543,12 @@ export function CashierOrdersBoard({
               variant="outline"
               size="sm"
               disabled={isRefreshing}
-              onClick={() => void syncOrders({ manual: true })}
+              onClick={() => {
+                void syncOrders({ manual: true });
+                if (boardView === "refunds") {
+                  setRefundRefreshSignal((v) => v + 1);
+                }
+              }}
               className="h-9 gap-1.5 rounded-xl px-3.5 text-xs font-semibold"
             >
               <RefreshCw
@@ -506,6 +574,9 @@ export function CashierOrdersBoard({
             userRole={userRole}
             currentUserId={currentUserId}
             initialFocusRefundId={focusRefundId}
+            refreshSignal={refundRefreshSignal}
+            highlightedRefundId={highlightedRefundId}
+            onSummaryChange={setRefundSummary}
             onMutated={() => void syncOrders({ manual: false })}
           />
         ) : (
@@ -784,6 +855,47 @@ export function CashierOrdersBoard({
                             ? ` (${formatWibTime(order.servedAt)})`
                             : ""}
                         </span>
+
+                        {order.latestRefund ? (() => {
+                          const refundDisplay = resolveRefundDisplayStatus({
+                            approvalStatus: order.latestRefund.approvalStatus,
+                            payoutStatus: order.latestRefund.payoutStatus,
+                            resolutionType: order.latestRefund.resolutionType,
+                            orderPaymentStatus: order.paymentStatus,
+                            replacementStatus:
+                              order.latestRefund.replacementStatus,
+                          });
+                          const refundBadgeClass =
+                            refundDisplay.tone === "pending"
+                              ? "border-amber-300 bg-amber-50 text-amber-900"
+                              : refundDisplay.tone === "warning"
+                                ? "border-orange-300 bg-orange-50 text-orange-900"
+                                : refundDisplay.tone === "success"
+                                  ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                                  : refundDisplay.tone === "danger"
+                                    ? "border-rose-300 bg-rose-50 text-rose-800"
+                                    : refundDisplay.tone === "info"
+                                      ? "border-sky-300 bg-sky-50 text-sky-900"
+                                      : "border-slate-300 bg-slate-100 text-slate-800";
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFocusRefundId(null);
+                                setHighlightedRefundId(order.latestRefund?.id ?? null);
+                                setBoardView("refunds");
+                              }}
+                              title={`Buka daftar pengajuan refund (${order.latestRefund.refundNumber})`}
+                              className={cn(
+                                "inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-semibold transition-opacity hover:opacity-85 cursor-pointer",
+                                refundBadgeClass,
+                              )}
+                            >
+                              <RotateCcw className="size-3" />
+                              Refund: {refundDisplay.label}
+                            </button>
+                          );
+                        })() : null}
                       </div>
                     </div>
 
@@ -986,7 +1098,11 @@ export function CashierOrdersBoard({
         isOpen={refundOrderId !== null}
         userRole={userRole}
         onClose={() => setRefundOrderId(null)}
-        onSuccess={() => {
+        onSuccess={(created) => {
+          setFocusRefundId(null);
+          setHighlightedRefundId(created?.refundId ?? null);
+          setRefundRefreshSignal((v) => v + 1);
+          setBoardView("refunds");
           void syncOrders({ manual: false });
         }}
       />

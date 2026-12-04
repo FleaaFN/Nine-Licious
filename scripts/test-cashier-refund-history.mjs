@@ -703,6 +703,44 @@ runTest(12, "UI & Backend menghapus refund gateway Midtrans, Fallback Manual, da
   assert.match(confirmGwBody, /dinonaktifkan/i);
 });
 
+runTest(13, "Status tampilan langsung daftar kasir, modal detail konsisten, & sinkronisasi Realtime aktif", () => {
+  const sample = makeSampleRefunds();
+
+  assert.equal(refundHistory.resolveRefundDisplayStatus(sample[0]).label, "Sedang Diproses");
+  assert.equal(refundHistory.resolveRefundDisplayStatus(sample[4]).label, "Ditolak");
+  assert.equal(
+    refundHistory.resolveRefundDisplayStatus(sample[3]).label,
+    "Menunggu Penyerahan Tunai",
+  );
+  assert.equal(
+    refundHistory.resolveRefundDisplayStatus(sample[1]).label,
+    "Pengembalian Sebagian Selesai",
+  );
+  assert.equal(refundHistory.resolveRefundDisplayStatus(sample[2]).label, "Refund Selesai");
+  assert.equal(refundHistory.resolveRefundDisplayStatus(sample[5]).label, "Dibatalkan");
+
+  const panelSrc = readUtf8("src/components/refunds/refund-management-panel.tsx");
+  const boardSrc = readUtf8("src/components/pos/cashier-orders-board.tsx");
+  const requestModalSrc = readUtf8("src/components/pos/refund-request-modal.tsx");
+  const actionsOrdersSrc = readUtf8("src/lib/orders/cashier-orders-actions.ts");
+
+  // Konsistensi badge di daftar & header modal detail
+  assert.match(panelSrc, /resolveRefundDisplayStatus\(item\)/);
+  assert.match(panelSrc, /resolveRefundDisplayStatus\(detail\)/);
+
+  // Realtime subscription aktif & dibersihkan untuk mencegah duplikasi
+  assert.match(panelSrc, /postgres_changes[\s\S]{0,120}table:\s*"refunds"/);
+  assert.match(panelSrc, /removeChannel/);
+  assert.match(boardSrc, /table:\s*"refunds"/);
+
+  // Pengajuan baru kasir langsung memperbarui & menampilkan daftar refund tanpa membuka detail
+  assert.match(boardSrc, /setBoardView\("refunds"\)/);
+  assert.match(boardSrc, /setFocusRefundId\(null\)/);
+  assert.match(boardSrc, /setRefundRefreshSignal/);
+  assert.match(requestModalSrc, /onSuccess\?\.\(/);
+  assert.match(actionsOrdersSrc, /latestRefundByOrderId/);
+});
+
 console.log("\n===============================================================================");
 console.log(` HASIL TEST REFUND KASIR: ${passed} / ${passed + failed} TEST CASES PASS`);
 console.log("===============================================================================\n");

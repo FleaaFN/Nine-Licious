@@ -71,12 +71,18 @@ import type {
   RefundResolutionType,
 } from "@/types/database";
 
+type RefundRequestModalResult = {
+  refundId?: string;
+  refundNumber?: string;
+  approvalStatus?: string;
+};
+
 type RefundRequestModalProps = {
   orderId: string | null;
   isOpen: boolean;
   onClose: () => void;
   userRole: string;
-  onSuccess?: () => void;
+  onSuccess?: (result?: RefundRequestModalResult) => void;
 };
 
 type SelectedItemState = {
@@ -131,7 +137,7 @@ function RefundRequestModalContent({
   orderId: string;
   userRole: string;
   onClose: () => void;
-  onSuccess?: () => void;
+  onSuccess?: (result?: RefundRequestModalResult) => void;
 }) {
   const isAdmin = userRole === "admin";
 
@@ -504,7 +510,17 @@ function RefundRequestModalContent({
       }
 
       toast.success(res.message);
-      onSuccess?.();
+      onSuccess?.({
+        refundId: refundId || undefined,
+        refundNumber:
+          typeof res.data?.refund_number === "string"
+            ? res.data.refund_number
+            : undefined,
+        approvalStatus:
+          typeof res.data?.approval_status === "string"
+            ? res.data.approval_status
+            : undefined,
+      });
       onClose();
     } catch {
       toast.error("Gagal mengirim pengajuan refund.");

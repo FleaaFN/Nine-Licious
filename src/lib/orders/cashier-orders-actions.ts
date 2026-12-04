@@ -10,14 +10,19 @@ import type {
   OrderItem,
   OrderItemModifier,
   OrderKind,
+  OrderReplacementStatus,
   OrderStatus,
   OrderType,
   PaymentStatus,
+  RefundApprovalStatus,
+  RefundPayoutStatus,
+  RefundResolutionType,
 } from "@/types/database";
 import {
   mergeCashierOrdersById,
   type CashierOrderItemSummary,
   type CashierOrderListItem,
+  type CashierOrderRefundSummary,
   type CashierOrdersBoardData,
 } from "./cashier-orders";
 import { isMissingServingSchemaError } from "./serving";
@@ -67,6 +72,16 @@ type RawCashierModifierRow = {
   order_item_id: string;
   group_name_snapshot: string;
   option_name_snapshot: string;
+};
+
+type RawCashierRefundRow = {
+  id: string;
+  refund_number: string;
+  order_id: string;
+  approval_status: RefundApprovalStatus;
+  payout_status: RefundPayoutStatus;
+  resolution_type: RefundResolutionType;
+  created_at: string;
 };
 
 function extractTableName(
@@ -150,14 +165,24 @@ export async function getCashierOrdersAction(): Promise<
 
   const orderIds = rawOrders.map((row) => row.id);
 
-  const itemsRes =
+  const [itemsRes, refundsRes] = await Promise.all([
     orderIds.length > 0
-      ? await supabase
+      ? supabase
           .from("order_items")
           .select("id, order_id, product_name_snapshot, quantity, notes, created_at")
           .in("order_id", orderIds)
           .order("created_at", { ascending: true })
-      : { data: [] as RawCashierItemRow[], error: null };
+      : Promise.resolve({ data: [] as RawCashierItemRow[], error: null }),
+    orderIds.length > 0
+      ? supabase
+          .from("refunds")
+          .select(
+            "id, refund_number, order_id, approval_status, payout_status, resolution_type, created_at",
+          )
+          .in("order_id", orderIds)
+          .order("created_at", { ascending: false })
+      : Promise.resolve({ data: [] as RawCashierRefundRow[], error: null }),
+  ]);
 
   if (itemsRes.error) {
     console.error(
@@ -165,6 +190,46 @@ export async function getCashierOrdersAction(): Promise<
       itemsRes.error.message,
     );
     return { ok: false, message: "Gagal memuat rincian item pesanan." };
+  }
+
+  const rawRefundRows = refundsRes.error
+    ? []
+    : ((refundsRes.data ?? []) as RawCashierRefundRow[]);
+  const latestRawRefundByOrderId = new Map<string, RawCashierRefundRow>();
+  for (const rf of rawRefundRows) {
+    if (!latestRawRefundByOrderId.has(rf.order_id)) {
+      latestRawRefundByOrderId.set(rf.order_id, rf);
+    }
+  }
+
+  const replacementRefundIds = Array.from(latestRawRefundByOrderId.values())
+    .filter((rf) => rf.resolution_type === "replacement")
+    .map((rf) => rf.id);
+  const replacementStatusByRefundId = new Map<string, OrderReplacementStatus>();
+  if (replacementRefundIds.length > 0) {
+    const { data: repRows } = await supabase
+      .from("order_replacements")
+      .select("refund_id, status")
+      .in("refund_id", replacementRefundIds);
+    for (const rep of (repRows ?? []) as Array<{
+      refund_id: string;
+      status: OrderReplacementStatus;
+    }>) {
+      replacementStatusByRefundId.set(rep.refund_id, rep.status);
+    }
+  }
+
+  const latestRefundByOrderId = new Map<string, CashierOrderRefundSummary>();
+  for (const [orderId, rf] of latestRawRefundByOrderId.entries()) {
+    latestRefundByOrderId.set(orderId, {
+      id: rf.id,
+      refundNumber: rf.refund_number,
+      approvalStatus: rf.approval_status,
+      payoutStatus: rf.payout_status,
+      resolutionType: rf.resolution_type,
+      replacementStatus: replacementStatusByRefundId.get(rf.id) ?? null,
+      createdAt: rf.created_at,
+    });
   }
 
   const rawItems = (itemsRes.data ?? []) as RawCashierItemRow[];
@@ -228,6 +293,7 @@ export async function getCashierOrdersAction(): Promise<
       updatedAt: row.updated_at,
       items,
       totalItemCount,
+      latestRefund: latestRefundByOrderId.get(row.id) ?? null,
     };
   });
 

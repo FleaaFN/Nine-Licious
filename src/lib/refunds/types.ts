@@ -413,6 +413,32 @@ export type RefundDetailData = RefundListItem & {
   openShifts: OpenShiftOption[];
 };
 
+export type RefundDisplayStatusCode =
+  | "pending_approval"
+  | "rejected"
+  | "cancelled"
+  | "awaiting_handover"
+  | "partially_refunded"
+  | "refunded"
+  | "replacement_active"
+  | "replacement_completed";
+
+export type RefundDisplayStatusTone =
+  | "pending"
+  | "warning"
+  | "success"
+  | "danger"
+  | "info"
+  | "neutral";
+
+export type RefundDisplayStatusInfo = {
+  code: RefundDisplayStatusCode;
+  label: string;
+  adminLabel: string;
+  payoutLabel: string | null;
+  tone: RefundDisplayStatusTone;
+};
+
 export type RefundActionResult<T = undefined> =
   | {
       ok: true;

@@ -1,9 +1,11 @@
 import type { NotificationType } from "@/types/database";
 import {
+  PAYOUT_STATUS_LABELS,
   REFUND_RESOLUTION_LABELS,
   REPLACEMENT_STATUS_LABELS,
   type MidtransConfirmationNoteEntry,
   type RefundDetailData,
+  type RefundDisplayStatusInfo,
   type RefundHistoryStatusFilter,
   type RefundListItem,
   type RefundQueueSummary,
@@ -485,4 +487,96 @@ export function buildRefundStatusHistory(params: {
     if (Number.isNaN(ta) || Number.isNaN(tb)) return 0;
     return ta - tb;
   });
+}
+
+/**
+ * Memetakan status pengajuan, keputusan admin, pencairan dana, dan status bayar order
+ * menjadi label status operasional yang konsisten di daftar kasir/admin dan modal detail.
+ */
+export function resolveRefundDisplayStatus(
+  item: Pick<
+    RefundListItem,
+    | "approvalStatus"
+    | "payoutStatus"
+    | "resolutionType"
+    | "orderPaymentStatus"
+    | "replacementStatus"
+  >,
+): RefundDisplayStatusInfo {
+  if (item.approvalStatus === "pending_approval") {
+    return {
+      code: "pending_approval",
+      label: "Sedang Diproses",
+      adminLabel: "Menunggu Persetujuan Admin",
+      payoutLabel: null,
+      tone: "pending",
+    };
+  }
+
+  if (item.approvalStatus === "rejected") {
+    return {
+      code: "rejected",
+      label: "Ditolak",
+      adminLabel: "Ditolak Admin",
+      payoutLabel: null,
+      tone: "danger",
+    };
+  }
+
+  if (item.approvalStatus === "cancelled") {
+    return {
+      code: "cancelled",
+      label: "Dibatalkan",
+      adminLabel: "Dibatalkan",
+      payoutLabel: null,
+      tone: "neutral",
+    };
+  }
+
+  if (item.resolutionType === "replacement") {
+    const isCompleted = item.replacementStatus === "completed";
+    return {
+      code: isCompleted ? "replacement_completed" : "replacement_active",
+      label: item.replacementStatus
+        ? REPLACEMENT_STATUS_LABELS[item.replacementStatus]
+        : "Diproses Dapur",
+      adminLabel: "Disetujui Admin",
+      payoutLabel: "Penggantian Menu (KDS)",
+      tone: isCompleted ? "success" : "info",
+    };
+  }
+
+  if (item.payoutStatus !== "completed") {
+    return {
+      code: "awaiting_handover",
+      label: "Menunggu Penyerahan Tunai",
+      adminLabel: "Disetujui Admin",
+      payoutLabel:
+        PAYOUT_STATUS_LABELS[item.payoutStatus] ?? "Menunggu Penyerahan Tunai",
+      tone: "warning",
+    };
+  }
+
+  const isPartial =
+    item.orderPaymentStatus === "partially_refunded" ||
+    (item.orderPaymentStatus !== "refunded" &&
+      item.resolutionType === "partial_refund");
+
+  if (isPartial) {
+    return {
+      code: "partially_refunded",
+      label: "Pengembalian Sebagian Selesai",
+      adminLabel: "Disetujui Admin",
+      payoutLabel: PAYOUT_STATUS_LABELS.completed,
+      tone: "success",
+    };
+  }
+
+  return {
+    code: "refunded",
+    label: "Refund Selesai",
+    adminLabel: "Disetujui Admin",
+    payoutLabel: PAYOUT_STATUS_LABELS.completed,
+    tone: "success",
+  };
 }

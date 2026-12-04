@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   AlertTriangle,
   Ban,
@@ -19,6 +19,8 @@ import {
   Search,
   ShieldCheck,
   Upload,
+  Wifi,
+  WifiOff,
   Wrench,
   XCircle,
 } from "lucide-react";
@@ -72,6 +74,7 @@ import {
   rejectOrderRefundAction,
   requestRefundEvidenceAction,
 } from "@/lib/refunds/actions";
+import { resolveRefundDisplayStatus } from "@/lib/refunds/history";
 import {
   ALLOWED_EVIDENCE_MIME_TYPES,
   APPROVAL_STATUS_LABELS,
@@ -83,6 +86,7 @@ import {
   REFUND_RESOLUTION_LABELS,
   REPLACEMENT_STATUS_LABELS,
   type RefundDetailData,
+  type RefundDisplayStatusTone,
   type RefundHistoryStatusFilter,
   type RefundListItem,
   type RefundQueueSummary,
@@ -95,8 +99,17 @@ type RefundManagementPanelProps = {
   userRole: string;
   currentUserId?: string;
   initialFocusRefundId?: string | null;
+  refreshSignal?: number;
+  highlightedRefundId?: string | null;
+  onSummaryChange?: (summary: RefundQueueSummary) => void;
   onMutated?: () => void;
 };
+
+type RealtimeConnectionState = "connecting" | "connected" | "polling";
+
+const REALTIME_DEBOUNCE_MS = 250;
+const FALLBACK_POLL_INTERVAL_MS = 8_000;
+const SAFETY_SYNC_INTERVAL_MS = 30_000;
 
 const WIB_FORMATTER = new Intl.DateTimeFormat("id-ID", {
   timeZone: "Asia/Jakarta",
@@ -174,6 +187,23 @@ function getPayoutBadgeClass(status: string): string {
   }
 }
 
+function getDisplayStatusBadgeClass(tone: RefundDisplayStatusTone): string {
+  switch (tone) {
+    case "pending":
+      return "bg-amber-50 text-amber-900 border-amber-300";
+    case "warning":
+      return "bg-orange-50 text-orange-900 border-orange-300";
+    case "success":
+      return "bg-emerald-50 text-emerald-800 border-emerald-300";
+    case "danger":
+      return "bg-rose-50 text-rose-800 border-rose-300";
+    case "info":
+      return "bg-sky-50 text-sky-900 border-sky-300";
+    default:
+      return "bg-slate-100 text-slate-800 border-slate-300";
+  }
+}
+
 function getTimelineDotClass(tone: RefundStatusHistoryTone): string {
   switch (tone) {
     case "success":
@@ -201,61 +231,74 @@ function createActionIdempotencyKey(prefix: string, refundId: string): string {
 }
 
 function RefundStatusStack({ item }: { item: RefundListItem }) {
+  const displayStatus = resolveRefundDisplayStatus(item);
   const waitingCashHandover =
     item.approvalStatus === "approved" &&
     item.resolutionType !== "replacement" &&
     item.payoutStatus !== "completed";
 
   return (
-    <div className="space-y-1">
-      <div className="flex flex-wrap items-center gap-1">
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <Badge
           variant="outline"
-          className={`text-[10px] font-semibold ${getApprovalBadgeClass(item.approvalStatus)}`}
+          className={`text-[11px] font-semibold ${getDisplayStatusBadgeClass(displayStatus.tone)}`}
         >
-          {APPROVAL_STATUS_LABELS[item.approvalStatus]}
+          {displayStatus.label}
         </Badge>
       </div>
 
       {item.resolutionType === "replacement" && item.replacementStatus ? (
-        <div>
-          <Badge
-            variant="outline"
-            className="text-[10px] bg-primary/10 text-primary border-primary/30 gap-1"
-          >
-            <ChefHat className="size-2.5" />
-            {REPLACEMENT_STATUS_LABELS[item.replacementStatus]}
-            {item.replacementOrderNumber
-              ? ` · ${item.replacementOrderNumber}`
-              : ""}
-          </Badge>
+        <div className="space-y-0.5">
+          <p className="text-[11px] text-muted-foreground">
+            Keputusan: {APPROVAL_STATUS_LABELS[item.approvalStatus]}
+          </p>
+          {item.replacementOrderNumber ? (
+            <Badge
+              variant="outline"
+              className="text-[10px] bg-primary/10 text-primary border-primary/30 gap-1"
+            >
+              <ChefHat className="size-2.5" />
+              Tiket KDS · {item.replacementOrderNumber}
+            </Badge>
+          ) : null}
         </div>
+      ) : item.approvalStatus === "pending_approval" ? (
+        <p className="text-[11px] text-muted-foreground">
+          Keputusan: Menunggu Persetujuan Admin
+        </p>
       ) : item.approvalStatus === "approved" ? (
         <div className="space-y-0.5">
-          <Badge
-            variant="outline"
-            className={`text-[10px] ${getPayoutBadgeClass(item.payoutStatus)}`}
-          >
-            {PAYOUT_STATUS_LABELS[item.payoutStatus]}
-          </Badge>
+          <p className="text-[11px] text-muted-foreground">
+            Keputusan: <span className="font-medium text-foreground">Disetujui Admin</span>
+          </p>
           {waitingCashHandover ? (
             <p className="text-[11px] font-medium text-amber-900">
-              Menunggu penyerahan uang tunai
+              Pencairan: Menunggu Penyerahan Tunai
             </p>
           ) : item.payoutCompletedAt ? (
             <p className="text-[11px] text-emerald-900">
-              Tunai diserahkan: {formatDateTimeWib(item.payoutCompletedAt)}
+              Pencairan: Tunai Diserahkan ({formatDateTimeWib(item.payoutCompletedAt)}
               {item.payoutCompletedByName
                 ? ` · ${item.payoutCompletedByName}`
                 : ""}
+              )
             </p>
-          ) : null}
+          ) : (
+            <p className="text-[11px] text-emerald-900">
+              Pencairan: Uang Tunai Sudah Diserahkan
+            </p>
+          )}
         </div>
+      ) : item.approvalStatus === "rejected" ? (
+        <p className="text-[11px] text-rose-800 font-medium">
+          Keputusan: Ditolak Admin
+        </p>
       ) : null}
 
       {item.reviewedAt ? (
         <p className="text-[11px] text-muted-foreground">
-          Keputusan: {formatDateTimeWib(item.reviewedAt)}
+          Ditinjau: {formatDateTimeWib(item.reviewedAt)}
           {item.reviewerName ? ` · ${item.reviewerName}` : ""}
         </p>
       ) : item.approvalStatus === "cancelled" && item.cancelledAt ? (
@@ -272,9 +315,13 @@ export function RefundManagementPanel({
   userRole,
   currentUserId,
   initialFocusRefundId = null,
+  refreshSignal = 0,
+  highlightedRefundId = null,
+  onSummaryChange,
   onMutated,
 }: RefundManagementPanelProps) {
   const isAdmin = userRole === "admin";
+  const instanceId = useId().replace(/:/g, "-");
 
   const [items, setItems] = useState<RefundListItem[]>([]);
   const [summary, setSummary] = useState<RefundQueueSummary>({
@@ -294,6 +341,9 @@ export function RefundManagementPanel({
   const [resolutionFilter, setResolutionFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [connectionState, setConnectionState] =
+    useState<RealtimeConnectionState>("connecting");
   const [listError, setListError] = useState<string | null>(null);
 
   const [detailData, setDetailData] = useState<RefundDetailData | null>(null);
@@ -301,30 +351,121 @@ export function RefundManagementPanel({
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [isDetailLoading, setIsDetailLoading] = useState(false);
 
-  const loadList = useCallback(async () => {
-    setIsLoading(true);
-    setListError(null);
-    try {
-      const res = await getRefundManagementListAction({
-        statusFilter,
-        resolutionType: resolutionFilter,
-        search,
-      });
-      if (res.ok) {
-        setItems(res.data.items);
-        setSummary(res.data.summary);
-      } else {
-        setListError(res.message);
-        toast.error(res.message);
-      }
-    } catch {
-      const msg = "Gagal memuat riwayat pengajuan refund.";
-      setListError(msg);
-      toast.error(msg);
-    } finally {
-      setIsLoading(false);
-    }
+  const isMountedRef = useRef(true);
+  const inFlightSyncRef = useRef(false);
+  const pendingSyncRef = useRef(false);
+  const pendingShowSpinnerRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevRefreshSignalRef = useRef(refreshSignal);
+  const filterRef = useRef({ statusFilter, resolutionFilter, search });
+  const openDetailIdRef = useRef<string | null>(null);
+  const detailActionActiveRef = useRef(false);
+  const onSummaryChangeRef = useRef(onSummaryChange);
+
+  useEffect(() => {
+    filterRef.current = { statusFilter, resolutionFilter, search };
   }, [statusFilter, resolutionFilter, search]);
+
+  useEffect(() => {
+    openDetailIdRef.current = isDetailOpen ? (detailData?.id ?? null) : null;
+  }, [isDetailOpen, detailData?.id]);
+
+  useEffect(() => {
+    onSummaryChangeRef.current = onSummaryChange;
+  }, [onSummaryChange]);
+
+  const loadList = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (inFlightSyncRef.current) {
+      pendingSyncRef.current = true;
+      if (!silent) {
+        pendingShowSpinnerRef.current = true;
+      }
+      return;
+    }
+
+    inFlightSyncRef.current = true;
+    let shouldShowSpinner = !silent;
+    if (shouldShowSpinner) {
+      setIsLoading(true);
+    } else {
+      setIsSyncing(true);
+    }
+
+    try {
+      while (isMountedRef.current) {
+        pendingSyncRef.current = false;
+        pendingShowSpinnerRef.current = false;
+        const seq = ++requestSeqRef.current;
+        const activeFilters = filterRef.current;
+
+        try {
+          const res = await getRefundManagementListAction({
+            statusFilter: activeFilters.statusFilter,
+            resolutionType: activeFilters.resolutionFilter,
+            search: activeFilters.search,
+          });
+          if (!isMountedRef.current || seq !== requestSeqRef.current) {
+            return;
+          }
+          if (res.ok) {
+            setListError(null);
+            setItems(res.data.items);
+            setSummary(res.data.summary);
+            onSummaryChangeRef.current?.(res.data.summary);
+          } else {
+            setListError(res.message);
+            if (!silent) {
+              toast.error(res.message);
+            }
+          }
+
+          // Silently sync open detail modal without wiping active action inputs
+          const activeDetailId = openDetailIdRef.current;
+          if (activeDetailId && !detailActionActiveRef.current) {
+            const detailRes = await getRefundDetailAction(activeDetailId);
+            if (
+              isMountedRef.current &&
+              detailRes.ok &&
+              openDetailIdRef.current === activeDetailId &&
+              !detailActionActiveRef.current
+            ) {
+              setDetailData(detailRes.data);
+            }
+          }
+        } catch {
+          if (!isMountedRef.current) return;
+          const msg = "Gagal memuat riwayat pengajuan refund.";
+          setListError(msg);
+          if (shouldShowSpinner) {
+            toast.error(msg);
+          }
+        }
+
+        shouldShowSpinner = pendingShowSpinnerRef.current;
+        if (!pendingSyncRef.current) {
+          break;
+        }
+      }
+    } finally {
+      inFlightSyncRef.current = false;
+      if (isMountedRef.current) {
+        setIsLoading(false);
+        setIsSyncing(false);
+      }
+    }
+  }, []);
+
+  const scheduleRealtimeSync = useCallback(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      void loadList({ silent: true });
+    }, REALTIME_DEBOUNCE_MS);
+  }, [loadList]);
 
   const openDetail = useCallback(async (refundId: string) => {
     setIsDetailOpen(true);
@@ -348,31 +489,140 @@ export function RefundManagementPanel({
 
   useEffect(() => {
     let active = true;
-    getRefundManagementListAction({
-      statusFilter,
-      resolutionType: resolutionFilter,
-      search,
-    })
-      .then((res) => {
-        if (!active) return;
-        setIsLoading(false);
-        if (res.ok) {
-          setListError(null);
-          setItems(res.data.items);
-          setSummary(res.data.summary);
-        } else {
-          setListError(res.message);
-        }
-      })
-      .catch(() => {
-        if (!active) return;
-        setIsLoading(false);
-        setListError("Gagal memuat daftar pengajuan refund.");
-      });
+    const timer = window.setTimeout(() => {
+      if (!active) return;
+      void loadList({ silent: false });
+    }, 0);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [statusFilter, resolutionFilter, search]);
+  }, [statusFilter, resolutionFilter, search, loadList]);
+
+  useEffect(() => {
+    if (refreshSignal === prevRefreshSignalRef.current) return;
+    prevRefreshSignalRef.current = refreshSignal;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (!active) return;
+      const filters = filterRef.current;
+      if (
+        filters.statusFilter !== "all" ||
+        filters.resolutionFilter !== "all" ||
+        filters.search !== ""
+      ) {
+        setStatusFilter("all");
+        setResolutionFilter("all");
+        setSearch("");
+        return;
+      }
+      void loadList({ silent: true });
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [refreshSignal, loadList]);
+
+  // Single deduplicated Supabase Realtime subscription on refunds, order_replacements & orders
+  useEffect(() => {
+    isMountedRef.current = true;
+    let supabase: ReturnType<typeof createSupabaseBrowserClient> | null = null;
+    try {
+      supabase = createSupabaseBrowserClient();
+    } catch {
+      const t = setTimeout(() => {
+        if (isMountedRef.current) setConnectionState("polling");
+      }, 0);
+      return () => {
+        isMountedRef.current = false;
+        clearTimeout(t);
+      };
+    }
+
+    const channel = supabase
+      .channel(`refund-panel-${userRole}-${instanceId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "refunds",
+        },
+        () => {
+          scheduleRealtimeSync();
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "order_replacements",
+        },
+        () => {
+          scheduleRealtimeSync();
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "orders",
+        },
+        () => {
+          scheduleRealtimeSync();
+        },
+      )
+      .subscribe((status) => {
+        if (!isMountedRef.current) return;
+        if (status === "SUBSCRIBED") {
+          setConnectionState("connected");
+        } else if (
+          status === "CHANNEL_ERROR" ||
+          status === "TIMED_OUT" ||
+          status === "CLOSED"
+        ) {
+          setConnectionState("polling");
+        }
+      });
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void loadList({ silent: true });
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      isMountedRef.current = false;
+      document.removeEventListener("visibilitychange", handleVisibility);
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (supabase) {
+        void supabase.removeChannel(channel);
+      }
+    };
+  }, [instanceId, loadList, scheduleRealtimeSync, userRole]);
+
+  // Lightweight fallback polling when Realtime disconnected or as safety heartbeat
+  useEffect(() => {
+    const intervalMs =
+      connectionState === "connected"
+        ? SAFETY_SYNC_INTERVAL_MS
+        : FALLBACK_POLL_INTERVAL_MS;
+
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadList({ silent: true });
+      }
+    }, intervalMs);
+
+    return () => clearInterval(timer);
+  }, [connectionState, loadList]);
 
   useEffect(() => {
     if (!initialFocusRefundId) return;
@@ -388,7 +638,7 @@ export function RefundManagementPanel({
   }, [initialFocusRefundId, openDetail]);
 
   const handleAfterMutation = async (refundId?: string) => {
-    await loadList();
+    await loadList({ silent: true });
     if (refundId && isDetailOpen) {
       await openDetail(refundId);
     }
@@ -595,16 +845,41 @@ export function RefundManagementPanel({
                 </Button>
               ) : null}
 
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold",
+                  connectionState === "connected"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-amber-200 bg-amber-50 text-amber-800",
+                )}
+              >
+                {connectionState === "connected" ? (
+                  <>
+                    <Wifi className="size-3" />
+                    Live
+                  </>
+                ) : (
+                  <>
+                    <WifiOff className="size-3" />
+                    Auto-sync
+                  </>
+                )}
+              </span>
+
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => void loadList()}
-                disabled={isLoading}
+                onClick={() => void loadList({ silent: false })}
+                disabled={isLoading || isSyncing}
                 className="h-9 rounded-xl text-xs gap-1.5"
               >
                 <RefreshCw
-                  className={isLoading ? "size-3.5 animate-spin" : "size-3.5"}
+                  className={
+                    isLoading || isSyncing
+                      ? "size-3.5 animate-spin"
+                      : "size-3.5"
+                  }
                 />
                 Segarkan
               </Button>
@@ -703,7 +978,14 @@ export function RefundManagementPanel({
               {/* Tampilan Kartu Mobile */}
               <div className="md:hidden divide-y">
                 {items.map((item) => (
-                  <div key={item.id} className="p-4 space-y-2.5 text-xs">
+                  <div
+                    key={item.id}
+                    className={cn(
+                      "p-4 space-y-2.5 text-xs transition-colors",
+                      highlightedRefundId === item.id &&
+                        "bg-amber-50/70 ring-1 ring-inset ring-amber-300",
+                    )}
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div className="space-y-0.5 min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -822,7 +1104,13 @@ export function RefundManagementPanel({
                   </TableHeader>
                   <TableBody className="text-xs">
                     {items.map((item) => (
-                      <TableRow key={item.id} className="hover:bg-muted/20">
+                      <TableRow
+                        key={item.id}
+                        className={cn(
+                          "hover:bg-muted/20 transition-colors",
+                          highlightedRefundId === item.id && "bg-amber-50/70",
+                        )}
+                      >
                         <TableCell className="pl-4 py-3 whitespace-nowrap align-top">
                           <p className="font-mono font-bold text-foreground">
                             {item.refundNumber}
@@ -927,8 +1215,15 @@ export function RefundManagementPanel({
         </CardContent>
       </Card>
 
-      {/* Dialog Detail & Tindakan Refund */}
-      <Dialog open={isDetailOpen} onOpenChange={setIsDetailOpen}>
+      <Dialog
+        open={isDetailOpen}
+        onOpenChange={(open) => {
+          setIsDetailOpen(open);
+          if (!open) {
+            detailActionActiveRef.current = false;
+          }
+        }}
+      >
         <DialogContent className="w-[min(100%-1rem,940px)] sm:w-[min(100%-2rem,940px)] sm:max-w-[940px] max-h-[90vh] flex flex-col p-0 gap-0 overflow-hidden rounded-2xl">
           <RefundDetailDialogBody
             key={`${detailData?.id ?? "loading"}-${detailRevision}`}
@@ -936,7 +1231,13 @@ export function RefundManagementPanel({
             detail={detailData}
             isAdmin={isAdmin}
             currentUserId={currentUserId}
-            onClose={() => setIsDetailOpen(false)}
+            onClose={() => {
+              detailActionActiveRef.current = false;
+              setIsDetailOpen(false);
+            }}
+            onActionActiveChange={(active) => {
+              detailActionActiveRef.current = active;
+            }}
             onMutated={handleAfterMutation}
           />
         </DialogContent>
@@ -951,6 +1252,7 @@ function RefundDetailDialogBody({
   isAdmin,
   currentUserId,
   onClose,
+  onActionActiveChange,
   onMutated,
 }: {
   isLoading: boolean;
@@ -958,6 +1260,7 @@ function RefundDetailDialogBody({
   isAdmin: boolean;
   currentUserId?: string;
   onClose: () => void;
+  onActionActiveChange?: (active: boolean) => void;
   onMutated: (refundId?: string) => Promise<void> | void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -994,6 +1297,10 @@ function RefundDetailDialogBody({
   );
   const [actualAmt, setActualAmt] = useState("");
   const [createSupp, setCreateSupp] = useState(false);
+
+  useEffect(() => {
+    onActionActiveChange?.(actionMode !== "view" || busy);
+  }, [actionMode, busy, onActionActiveChange]);
 
   useEffect(() => {
     if (actionMode === "view" && !actionError) return;
@@ -1483,26 +1790,38 @@ function RefundDetailDialogBody({
             </DialogDescription>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <Badge
-              variant="outline"
-              className={`text-[11px] font-semibold ${getApprovalBadgeClass(detail.approvalStatus)}`}
-            >
-              {APPROVAL_STATUS_LABELS[detail.approvalStatus]}
-            </Badge>
-            {detail.resolutionType === "replacement" &&
-            detail.replacementStatus ? (
+            {(() => {
+              const displayStatus = resolveRefundDisplayStatus(detail);
+              return (
+                <Badge
+                  variant="outline"
+                  className={`text-[11px] font-semibold ${getDisplayStatusBadgeClass(displayStatus.tone)}`}
+                >
+                  {displayStatus.label}
+                </Badge>
+              );
+            })()}
+            {detail.approvalStatus === "pending_approval" ? (
+              <Badge
+                variant="outline"
+                className={`text-[11px] font-medium ${getApprovalBadgeClass(detail.approvalStatus)}`}
+              >
+                {APPROVAL_STATUS_LABELS[detail.approvalStatus]}
+              </Badge>
+            ) : detail.resolutionType === "replacement" &&
+              detail.replacementStatus ? (
               <Badge
                 variant="outline"
                 className="text-[11px] bg-primary/10 text-primary border-primary/30"
               >
-                {REPLACEMENT_STATUS_LABELS[detail.replacementStatus]}
+                {APPROVAL_STATUS_LABELS[detail.approvalStatus]}
               </Badge>
             ) : detail.approvalStatus === "approved" ? (
               <Badge
                 variant="outline"
-                className={`text-[11px] ${getPayoutBadgeClass(detail.payoutStatus)}`}
+                className={`text-[11px] ${getApprovalBadgeClass(detail.approvalStatus)}`}
               >
-                {PAYOUT_STATUS_LABELS[detail.payoutStatus]}
+                {APPROVAL_STATUS_LABELS[detail.approvalStatus]}
               </Badge>
             ) : null}
           </div>

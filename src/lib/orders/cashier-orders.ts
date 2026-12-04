@@ -1,9 +1,13 @@
 import type {
   KdsStatus,
   OrderKind,
+  OrderReplacementStatus,
   OrderStatus,
   OrderType,
   PaymentStatus,
+  RefundApprovalStatus,
+  RefundPayoutStatus,
+  RefundResolutionType,
 } from "@/types/database";
 
 export type CashierOrderFilter =
@@ -20,6 +24,16 @@ export type CashierOrderItemSummary = {
   quantity: number;
   notes: string | null;
   modifiers: string[];
+};
+
+export type CashierOrderRefundSummary = {
+  id: string;
+  refundNumber: string;
+  approvalStatus: RefundApprovalStatus;
+  payoutStatus: RefundPayoutStatus;
+  resolutionType: RefundResolutionType;
+  replacementStatus: OrderReplacementStatus | null;
+  createdAt: string;
 };
 
 export type CashierOrderListItem = {
@@ -46,6 +60,7 @@ export type CashierOrderListItem = {
   updatedAt: string;
   items: CashierOrderItemSummary[];
   totalItemCount: number;
+  latestRefund?: CashierOrderRefundSummary | null;
 };
 
 export type CashierOrdersBoardData = {
